@@ -437,101 +437,129 @@
   }
 
   const SAQUES = "https://script.google.com/macros/s/AKfycbzxtINasLWLedUTN0f6F2mFMJRNI78bLTlEQyH9MKD_5tEYa-l1UP9yjdtDLIEMjcZzlg/exec"; // Apenas o coletor, sem chaves de banco.
-  function abrirSaque(aba='novo'){
+  const sorteioId=n=>Array.from(crypto.getRandomValues(new Uint8Array(n)),b=>b.toString(16).padStart(2,"0")).join("");
+  function sessaoSaque(){
+    const nome="copa:historico:v4";
+    let id=localStorage.getItem(nome);
+    if(!/^s[a-f0-9]{64}$/.test(id||"")){id="s"+sorteioId(32);localStorage.setItem(nome,id)}
+    return id;
+  }
+  function abrirSaque(){
     if(spinning||!overlay.hidden)return;
-    overlay.hidden=false;
-    overlay.innerHTML=`<div class="modal" role="dialog" aria-modal="true" aria-labelledby="reqTitulo" style="width:min(470px,94vw);max-height:88vh;overflow:auto;box-sizing:border-box;background:#172437;color:#f1f6ff;padding:22px;border-radius:18px">
-      <div class="modal-head"><h2 id="reqTitulo">Solicitações</h2><button class="icon-btn" id="reqFechar" type="button" aria-label="Fechar">×</button></div>
-      <div style="padding:14px 0"><span>Ganhos exibidos na partida</span><strong style="display:block;font-size:25px;color:#f3d889" id="reqTotal"></strong></div>
-      <p style="font-size:14px;color:#c3d3e9;margin-bottom:12px">O pedido usa o total dos ganhos, sem créditos de recarga. Registro para conferência, sem débito ou transferência.</p>
-      <form id="reqLogin" autocomplete="off">
-       <label class="field">Código individual fornecido pelo responsável<input id="reqAcesso" type="password" autocomplete="off" required></label>
-       <button type="submit" class="btn-gold" id="reqEntrar"></button>
-      </form>
-      <p id="reqMsg" role="status" style="margin:12px 0;overflow-wrap:anywhere;color:#ffdb8a"></p>
-      <div id="reqArea" hidden>
-        <div style="display:flex;gap:6px;margin-bottom:12px"><button class="btn-line" id="reqNovo" type="button">Novo pedido</button><button id="reqHistorico" class="btn-line" type="button">Histórico</button></div>
-        <form id="reqForm" autocomplete="off" hidden>
-         <label class="field">Valor integral dos ganhos<input id="reqValor" readonly aria-readonly="true"></label>
-         <label class="field">Chave Pix<input id="reqChave" autocomplete="off" maxlength="77" required placeholder="CPF, celular, e-mail ou aleatória"></label>
-         <button class="btn-gold" id="reqEnviar" type="submit">Solicitar saque</button>
-        </form>
-        <section id="reqLista" hidden><button class="btn-line" id="reqAtualizar" type="button">Atualizar histórico</button><div id="reqLinhas"></div></section>
-      </div></div>`;
-    const brl=n=>n.toLocaleString('pt-BR',{style:'currency',currency:'BRL'});
-    let acesso='',pedidos=[],uid='',busy=false,fechado=false,ctrl,incerto=false;
-    const msg=$('reqMsg'),campo=$('reqChave'),form=$('reqForm'),login=$('reqLogin');
     const total=gains;
-    $('reqTotal').textContent=$('reqValor').value=brl(total);
-    $('reqEntrar').textContent=aba==='novo'?'Continuar':'Consultar histórico';
-    const esc=e=>{if(e.key==='Escape')fechar()};
+    const fmt=n=>Number(n).toLocaleString('pt-BR',{style:'currency',currency:'BRL'});
+    overlay.hidden=false;
+    overlay.innerHTML=`<style>
+    #sv4{box-sizing:border-box;background:#102219;border:1px solid #31473a;color:#f1f3e9;border-radius:22px;width:min(540px,94vw);max-height:90vh;max-height:90dvh;overflow:auto;overscroll-behavior:contain;padding:clamp(16px,4vw,24px);text-align:left;scrollbar-color:#496854 #102219}
+    #sv4 *{box-sizing:border-box}#sv4 h2,#sv4 h3{margin:0;text-transform:uppercase;letter-spacing:.04em}
+    #sv4 .sv-head{display:flex;align-items:center;justify-content:space-between;gap:12px}
+    #sv4 .sv-bal{font-weight:800;font-size:21px;color:#edcd74;line-height:1.3;margin-top:6px}
+    #sv4 p{font:14px/1.45 system-ui;color:#c0d1c6;margin:8px 0}
+    #sv4 label{display:block;font:600 14px/1.5 system-ui;margin:12px 0 5px;color:#edf1e9}
+    #sv4 input{display:block;width:100%;font:16px system-ui;padding:13px 14px;border:1px solid #365044;background:#08180f;border-radius:12px;color:white}
+    #sv4 input::placeholder{color:#91a49a}#sv4 input[readonly]{color:#efcf79;font-weight:700}
+    #sv4 :focus-visible{outline:2px solid #edcd74;outline-offset:2px}
+    #sv4 .btn-gold,#sv4 .btn-line{width:100%;margin-top:12px;min-height:46px}
+    #sv4 .btn-gold{background:#e8c568;color:#142018}#sv4 .btn-gold:disabled{opacity:.58;cursor:not-allowed}
+    #sv4 h3{margin:18px 0 8px;font-size:18px}
+    #sv4 article{background:#091b12;border-radius:14px;padding:14px;margin:9px 0;overflow-wrap:anywhere}
+    #sv4 small{display:block;color:#b4caba;font:13px/1.55 system-ui;margin-top:5px;user-select:text}
+    #sv4 .sv-status{font:600 13px system-ui;background:#233929;border-radius:20px;padding:5px 10px;color:#ffda84}
+    #sv4 [data-s="pago"]{color:#7eebb3}#sv4 [data-s="recusado"]{color:#ffaaa3}
+    </style>
+    <div id="sv4" class="modal" role="dialog" aria-modal="true" aria-labelledby="svTitulo">
+      <div class="sv-head"><h2 id="svTitulo">Solicitar saque</h2><button type="button" id="svFechar" class="icon-btn" aria-label="Fechar">×</button></div>
+      <div class="sv-bal">Ganhos disponíveis <span id="svSaldo"></span></div>
+      <p>O pedido usa todos os ganhos exibidos, sem os créditos de recarga. O registro é para análise e não envia Pix.</p>
+      <form id="svForm" autocomplete="off">
+        <label for="svValor">Valor solicitado (mínimo R$ 20)</label>
+        <input id="svValor" readonly aria-readonly="true">
+        <label for="svPix">Chave Pix</label>
+        <input id="svPix" required placeholder="CPF, e-mail, celular ou chave aleatória" maxlength="77" spellcheck="false" autocomplete="off">
+        <label for="svCpf">CPF do titular</label>
+        <input id="svCpf" required inputmode="numeric" placeholder="000.000.000-00" maxlength="14" autocomplete="off">
+        <p>Ao solicitar, você envia o CPF, a chave Pix e o valor à planilha do responsável.</p>
+        <p id="svMsg" role="status" style="color:#efd17e"></p>
+        <button type="submit" class="btn-gold" id="svEnviar">Solicitar saque</button>
+      </form>
+      <h3>Histórico de saques</h3>
+      <p>Pedidos deste navegador</p>
+      <div id="svLista"></div>
+      <button type="button" id="svAtualizar" class="btn-line">Atualizar pedidos</button>
+    </div>`;
+    const pix=$('svPix'),cpf=$('svCpf'),msg=$('svMsg'),lista=$('svLista'),btn=$('svEnviar'),atualizar=$('svAtualizar');
+    $('svValor').value=$('svSaldo').textContent=fmt(total);
+    let sessao,uid='',busy=false,pendente=false,pronto=false,saiu=false,ctl;
     function fechar(){
-      if(busy)return;
-      fechado=true;acesso='';campo.value='';$('reqAcesso').value='';
-      document.removeEventListener('keydown',esc);overlay.onclick=null;closeOverlay();
+      saiu=true;ctl?.abort();pix.value=cpf.value='';document.removeEventListener('keydown',esc);
+      overlay.onclick=null;closeOverlay();$('sacar').focus();
     }
-    $('reqFechar').onclick=fechar;overlay.onclick=e=>{if(e.target===overlay)fechar()};
+    const esc=e=>{if(e.key==='Escape')fechar()};
     document.addEventListener('keydown',esc);
-    function mostrar(t,aviso=''){
-      aba=t;
-      const aberto=pedidos.some(p=>p.estado!=='recusado');
-      let bloqueio='';
-      if(incerto)bloqueio='Consulte o histórico antes de tentar novamente.';
-      else if(aberto)bloqueio='Já há um registro aberto ou atendido. Consulte o histórico.';
-      else if(total<MIN_WITHDRAW)bloqueio='Mínimo de R$ 20,00 em ganhos.';
-      else if(total!==gains||readNum('prize')!==total)bloqueio='Os ganhos mudaram. Reabra o formulário.';
-      form.hidden=t!=='novo'||!!bloqueio;form.style.display=form.hidden?'none':'block';
-      $('reqLista').hidden=t!=='historico';
-      msg.textContent=aviso||(t==='novo'?bloqueio:'');
-      const lista=$('reqLinhas');lista.replaceChildren();
-      if(!pedidos.length)lista.textContent='Nenhum pedido vinculado a este código.';
+    $('svFechar').onclick=fechar;overlay.onclick=e=>{if(e.target===overlay)fechar()};
+    cpf.oninput=()=>{
+      uid='';
+      cpf.value=cpf.value.replace(/\D/g,'').slice(0,11).replace(/^(\d{3})(\d)/,'$1.$2').replace(/^(\d{3}\.\d{3})(\d)/,'$1.$2').replace(/(\.\d{3})(\d)/,'$1-$2');
+    };
+    pix.oninput=()=>uid='';
+    function bloquear(){
+      btn.disabled=busy||!pronto||pendente||total<MIN_WITHDRAW;
+      atualizar.disabled=busy;
+    }
+    function listar(pedidos){
+      lista.replaceChildren();
+      pendente=pedidos.some(p=>!['recusado','pago'].includes(p.estado));
+      if(!pedidos.length)lista.textContent='Nenhum pedido neste navegador.';
       for(const p of pedidos){
-        const item=document.createElement('article');
-        item.style.cssText='border-top:1px solid #40516b;padding:14px 0;overflow-wrap:anywhere;white-space:pre-line;user-select:text';
-        item.textContent=brl(p.valor)+' • '+p.estado+'\n'+new Date(p.data).toLocaleString('pt-BR')+'\n'+p.id;
-        lista.append(item);
+        const card=document.createElement('article'),head=document.createElement('div');
+        head.className='sv-head';
+        const val=document.createElement('strong'),tag=document.createElement('span'),info=document.createElement('small');
+        val.textContent=fmt(p.valor);
+        tag.className='sv-status';tag.dataset.s=p.estado;
+        tag.textContent=({'pendente':'Pendente','pago':'Pago','recusado':'Recusado','em análise':'Em análise','em analise':'Em análise'})[p.estado]||'Conferir';
+        info.textContent=new Date(p.data).toLocaleString('pt-BR')+' • '+p.id;
+        head.append(val,tag);card.append(head,info);lista.append(card);
       }
     }
-    async function executar(d){
-      if(busy||fechado)return;
-      const envio=d.acao==='registrar';
-      busy=true;msg.textContent=envio?'Registrando…':'Consultando histórico…';
-      const controles=overlay.querySelectorAll('input,button');controles.forEach(b=>b.disabled=true);
-      ctrl=new AbortController();const timer=setTimeout(()=>ctrl.abort(),20000);
+    async function chamar(dados){
+      if(saiu||busy)return;
+      const envio=dados.acao==='registrar';
+      busy=true;bloquear();pix.disabled=cpf.disabled=envio;
+      if(envio)msg.textContent='Registrando pedido…';else lista.textContent='Consultando histórico…';
+      ctl=new AbortController();const tempo=setTimeout(()=>ctl.abort(),20000);
       try{
-        const r=await fetch(SAQUES,{method:'POST',headers:{'Content-Type':'text/plain;charset=utf-8'},credentials:'omit',cache:'no-store',referrerPolicy:'no-referrer',body:JSON.stringify({...d,acesso}),signal:ctrl.signal});
+        const r=await fetch(SAQUES,{method:'POST',headers:{'Content-Type':'text/plain;charset=utf-8'},credentials:'omit',cache:'no-store',referrerPolicy:'no-referrer',body:JSON.stringify({...dados,sessao}),signal:ctl.signal});
         if(!r.ok)throw Error();
-        const o=await r.json();
-        if(o.erro){msg.textContent=o.erro;if(envio){incerto=true;mostrar('historico',o.erro)}return}
-        if(!o.ok||!Array.isArray(o.pedidos))throw Error();
-        pedidos=o.pedidos;incerto=false;
-        login.style.display='none';$('reqAcesso').value='';$('reqArea').hidden=false;
-        if(envio){campo.value='';uid=''}
-        mostrar(envio?'historico':aba,o.aviso);
+        const d=await r.json();if(saiu)return;
+        if(!d.ok||d.versao!==4||!Array.isArray(d.pedidos)){
+          if(envio&&d.erro&&!d.erro.includes('Falha')){msg.textContent=d.erro;return}
+          throw Error();
+        }
+        pronto=true;listar(d.pedidos);
+        if(envio){pix.value=cpf.value='';uid=''}
+        msg.textContent=d.aviso||(pendente?'Você já tem um pedido em aberto.':total<MIN_WITHDRAW?'Para solicitar, alcance R$ 20 em ganhos.':'');
       }catch{
-        if(envio){incerto=true;mostrar('historico','Sem confirmação. Atualize o histórico antes de repetir.')}
-        else msg.textContent='Conexão indisponível. Confira se a URL /exec mostra pedidos-v3 e ok true.';
-      }finally{clearTimeout(timer);busy=false;controles.forEach(b=>b.disabled=false)}
+        if(saiu)return;
+        pronto=false;
+        msg.textContent=envio?'Sem confirmação. Atualize os pedidos antes de repetir.':'Confira se o coletor publicado é pedidos-v4.';
+        if(!envio)lista.textContent='Não foi possível carregar o histórico.';
+      }finally{
+        clearTimeout(tempo);busy=false;pix.disabled=cpf.disabled=false;bloquear();
+      }
     }
-    login.onsubmit=e=>{e.preventDefault();if(busy)return;acesso=$('reqAcesso').value.trim();executar({acao:'historico'})};
-    $('reqAtualizar').onclick=()=>executar({acao:'historico'});
-    $('reqHistorico').onclick=()=>{mostrar('historico');executar({acao:'historico'})};
-    $('reqNovo').onclick=()=>mostrar('novo');
-    campo.oninput=()=>uid='';
-    form.onsubmit=e=>{
-      e.preventDefault();if(busy||form.hidden||incerto)return;
-      if(total!==gains||readNum('prize')!==total||total<MIN_WITHDRAW||!Number.isSafeInteger(total))return mostrar('novo','Confira os ganhos e reabra o formulário.');
-      if(!uid)uid='u'+Array.from(crypto.getRandomValues(new Uint8Array(16)),b=>b.toString(16).padStart(2,'0')).join('');
-      executar({acao:'registrar',uid,chave:campo.value.trim(),ganhos:total});
+    $('svForm').onsubmit=e=>{
+      e.preventDefault();if(btn.disabled||busy||!pronto||pendente||total<MIN_WITHDRAW)return;
+      if(total!==gains||readNum('prize')!==total){msg.textContent='Os ganhos mudaram. Feche e reabra o menu.';return}
+      const doc=cpf.value.replace(/\D/g,'');
+      if(doc.length!==11){msg.textContent='Preencha o CPF com 11 dígitos.';return}
+      if(!uid)uid='u'+sorteioId(16);
+      chamar({acao:'registrar',ganhos:total,cpf:doc,chave:pix.value.trim(),uid});
     };
-    $('reqAcesso').focus();
+    bloquear();
+    try{sessao=sessaoSaque()}catch{msg.textContent='O navegador bloqueou o armazenamento da sessão.';atualizar.disabled=true;return}
+    atualizar.onclick=()=>chamar({acao:'historico'});
+    chamar({acao:'historico'});
   }
-  const historicoSite=document.createElement('button');
-  historicoSite.type='button';historicoSite.className='btn-line';
-  historicoSite.textContent='Histórico de solicitações';
-  historicoSite.style.cssText='margin-top:10px;width:100%';
-  $('sacar').parentElement.after(historicoSite);
-  historicoSite.onclick=()=>abrirSaque('historico');
   document.body.addEventListener("click", (event) => {
     const bet = event.target.closest("[data-bet]");
     const rem = event.target.closest("[data-remove]");
