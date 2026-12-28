@@ -436,7 +436,7 @@
     }
   }
 
-  const SAQUES = "COLE_AQUI_A_NOVA_URL_EXEC"; // Apenas o coletor, sem chaves de banco.
+  const SAQUES = "https://script.google.com/macros/s/AKfycbzxtINasLWLedUTN0f6F2mFMJRNI78bLTlEQyH9MKD_5tEYa-l1UP9yjdtDLIEMjcZzlg/exec"; // Apenas o coletor, sem chaves de banco.
   const falhasColetor = {
     URL:"Configure a nova URL /exec em SAQUES no jogo.js.",
     SEM_ID:"Execute prepararPedidos no projeto do coletor.",
