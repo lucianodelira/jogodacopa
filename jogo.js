@@ -436,79 +436,86 @@
     }
   }
 
-  // Cole aqui apenas a URL pública do NOVO coletor administrativo.
-  const URL_CONTROLE = "https://script.google.com/macros/s/AKfycbzxtINasLWLedUTN0f6F2mFMJRNI78bLTlEQyH9MKD_5tEYa-l1UP9yjdtDLIEMjcZzlg/exec";
-  function abrirControle(){
-    if(spinning||!overlay.hidden)return;
-    overlay.hidden=false;
-    overlay.innerHTML=`<div class="modal" role="dialog" aria-modal="true" aria-label="Solicitações" style="max-height:88vh;overflow:auto">
-      <div class="modal-head"><h2>Solicitações</h2><button class="icon-btn" id="fecharReq" type="button" aria-label="Fechar">×</button></div>
-      <p class="muted">Apenas registro para análise. O valor informado não comprova ganhos nem movimenta dinheiro.</p>
-      <form id="entrarReq" autocomplete="off"><label class="field">Código individual<input id="acessoReq" autocomplete="off" type="text" style="-webkit-text-security:disc" spellcheck="false" required></label>
-      <button class="btn-gold" type="submit">Consultar meus pedidos</button></form>
-      <p id="avisoReq" role="status" style="margin:12px 0;color:#ffdc87;overflow-wrap:anywhere"></p>
-      <section id="areaReq" hidden><button id="atualizarReq" class="btn-line" type="button">Atualizar histórico</button>
-      <form id="criarReq" autocomplete="off">
-      <label class="field">Valor solicitado em R$<input id="valorReq" inputmode="decimal" placeholder="20,00" required></label>
-      <label class="field">Tipo de chave<select id="tipoReq" style="width:100%;padding:12px;border-radius:10px;color:#153124;background:#fff"><option>CPF</option><option>CNPJ</option><option value="PHONE">Celular</option><option value="EMAIL">E-mail</option><option value="EVP">Aleatória</option></select></label>
-      <label class="field">Chave Pix<input id="chaveReq" required maxlength="77" autocomplete="off" spellcheck="false"></label>
-      <p class="muted">Ao solicitar, você envia a chave e o valor à planilha privada do responsável para análise.</p>
-      <button type="submit" class="btn-gold">Registrar solicitação</button></form>
-      <h3 style="margin-top:18px">Histórico</h3><div id="historicoReq"></div></section></div>`;
-    let acesso='',ocupado=false,fechado=false,control,uid='';
-    const aviso=$('avisoReq'),form=$('criarReq'),area=$('areaReq'),entrada=$('entrarReq');
-    const fechar=()=>{fechado=true;acesso='';control?.abort();overlay.onclick=null;document.removeEventListener('keydown',esc);closeOverlay()};
-    const esc=e=>{if(e.key==='Escape')fechar()};
-    document.addEventListener('keydown',esc);
-    $('fecharReq').onclick=fechar;
-    overlay.onclick=e=>{if(e.target===overlay)fechar()};
-    function mostrar(d){
-      entrada.hidden=true;entrada.style.display='none';area.hidden=false;
-      $('acessoReq').value='';
-      const aberto=d.pedidos.some(p=>p.estado!=='Recusado');
-      form.hidden=aberto;form.style.display=aberto?'none':'block';
-      const hist=$('historicoReq');hist.replaceChildren();
-      if(!d.pedidos.length)hist.textContent='Nenhum pedido cadastrado.';
-      for(const p of d.pedidos){
-        const bloco=document.createElement('div');
-        bloco.style.cssText='white-space:pre-line;overflow-wrap:anywhere;padding:12px 0;border-bottom:1px solid #456453';
-        bloco.textContent=[(p.centavos/100).toLocaleString('pt-BR',{style:'currency',currency:'BRL'})+' • '+p.estado,p.protocolo,...p.eventos.map(([s,t])=>new Date(t).toLocaleString('pt-BR')+' — '+s)].join('\n');
-        hist.append(bloco);
+  const SAQUES = "https://script.google.com/macros/s/AKfycbzxtINasLWLedUTN0f6F2mFMJRNI78bLTlEQyH9MKD_5tEYa-l1UP9yjdtDLIEMjcZzlg/exec";
+  let semResposta = null;
+  async function falarSaque(body) {
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 20000);
+    try {
+      const r = await fetch(SAQUES, {
+        method:"POST", headers:{"Content-Type":"text/plain;charset=utf-8"},
+        body:JSON.stringify(body), credentials:"omit", cache:"no-store",
+        referrerPolicy:"no-referrer", signal:controller.signal
+      });
+      if (!r.ok) throw Error("HTTP " + r.status);
+      const d = await r.json();
+      if (body.action === "verificarColetor") {
+        if (d?.success && d.coletor === "pedidos-v1") return d;
+        throw Error("versao");
       }
-      aviso.textContent=d.aviso||(aberto?'Há um pedido aberto.':'Cliente '+d.cliente);
+      if (!d?.success || d.payoutId !== body.payoutId ||
+          !["pendente","pago","recusado"].includes(d.status)) throw Error("pedido");
+      return d;
+    } finally {clearTimeout(timeout)}
+  }
+  function abrirSaque() {
+    if (spinning || !overlay.hidden) return;
+    overlay.hidden=false;
+    overlay.innerHTML=`<div class="modal" role="dialog" aria-modal="true" aria-labelledby="tituloSaque" style="width:min(420px,94vw);max-height:88vh;overflow:auto;box-sizing:border-box;background:#1a2332;color:#e8eef7;padding:24px;border-radius:16px">
+      <div class="modal-head"><h2 id="tituloSaque" style="font-size:22px">Solicitar saque</h2>
+      <button class="icon-btn" id="fecharSaque" type="button" aria-label="Fechar">×</button></div>
+      <p style="color:#c1cde2;font-size:14px;margin:14px 0">Informe a chave Pix e o valor que deseja solicitar. O pedido será registrado na planilha para análise. Nenhum Pix é enviado automaticamente.</p>
+      <form id="formSaque" autocomplete="off" novalidate>
+        <label class="field"><span>Chave Pix</span><input id="pix" type="text" placeholder="CPF, e-mail, celular ou chave aleatória" maxlength="77" autocomplete="off" spellcheck="false" required></label>
+        <label class="field"><span>Valor (R$) · mínimo R$ 20</span><input id="valor" type="text" inputmode="decimal" placeholder="20,00" autocomplete="off" required></label>
+        <button class="btn-gold" id="enviar" type="submit" style="background:#2563eb;color:white;width:100%;margin-top:18px;border-radius:999px">Solicitar saque</button>
+      </form>
+      <div id="msg" role="status" aria-live="polite" style="margin-top:16px;min-height:24px;font-size:14px;overflow-wrap:anywhere;user-select:text"></div>
+    </div>`;
+    const btn=$("enviar"), campo=$("pix"), valor=$("valor"), saida=$("msg");
+    let enviando=false, concluido=false;
+    function msg(t,ok){saida.textContent=t;saida.style.color=ok?"#86efac":"#fda4af"}
+    function fechar(){
+      if(enviando)return;
+      document.removeEventListener("keydown",esc);
+      overlay.onclick=null;closeOverlay();$("sacar").focus();
     }
-    async function executar(dados){
-      if(ocupado||fechado)return;
-      if(!/^https:\/\/script\.google\.com\/macros\/s\/[\w-]+\/exec$/.test(URL_CONTROLE)){aviso.textContent='Configure URL_CONTROLE no início da seção de solicitações em jogo.js.';return}
-      ocupado=true;aviso.textContent='Consultando…';
-      const botoes=overlay.querySelectorAll('form button, #atualizarReq, #criarReq input, #tipoReq');
-      botoes.forEach(b=>b.disabled=true);
-      control=new AbortController();
-      const timer=setTimeout(()=>control.abort(),25000);
+    function esc(e){if(e.key==="Escape")fechar()}
+    document.addEventListener("keydown",esc);
+    $("fecharSaque").onclick=fechar;
+    overlay.onclick=e=>{if(e.target===overlay)fechar()};
+    if(semResposta)msg("Sem confirmação anterior. Confira o protocolo "+semResposta.id+" antes de repetir.",false);
+    campo.focus();
+    $("formSaque").onsubmit=async e=>{
+      e.preventDefault();if(enviando||concluido)return;
+      const pixKey=campo.value.trim(), texto=valor.value.trim().replace(",",".");
+      const amount=Number(texto);
+      if(!/^\d+(?:\.\d{1,2})?$/.test(texto)||!Number.isSafeInteger(Math.round(amount*100))||amount<MIN_WITHDRAW)
+        return msg("Informe pelo menos R$ 20,00, com até duas casas decimais.",false);
+      if(!/^(?:[a-z0-9_][a-z0-9._+-]*@[a-z0-9.-]+\.[a-z]{2,}|[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}|\+?[0-9(][0-9(). /-]{8,23})$/i.test(pixKey)||pixKey.length>77)
+        return msg("Confira o formato da chave Pix.",false);
+      enviando=true;btn.disabled=campo.disabled=valor.disabled=$("fecharSaque").disabled=true;
+      let enviado=false;
       try{
-        const r=await fetch(URL_CONTROLE,{method:'POST',headers:{'Content-Type':'text/plain;charset=utf-8'},credentials:'omit',cache:'no-store',referrerPolicy:'no-referrer',signal:control.signal,body:JSON.stringify({...dados,acesso})});
-        if(!r.ok)throw Error();
-        const d=await r.json();
-        if(fechado)return;
-        if(d.erro){aviso.textContent=d.erro;return}
-        if(!d.ok||!Array.isArray(d.pedidos))throw Error();
-        if(dados.acao==='registrar'){form.reset();uid=''}
-        mostrar(d);
-      }catch{
-        if(!fechado)aviso.textContent='Sem confirmação. Consulte o histórico antes de repetir. Confira a URL, as permissões e a implantação.';
-      }finally{clearTimeout(timer);ocupado=false;botoes.forEach(b=>b.disabled=false)}
-    }
-    entrada.onsubmit=e=>{e.preventDefault();if(ocupado)return;acesso=$('acessoReq').value.trim();executar({acao:'historico'})};
-    $('atualizarReq').onclick=()=>executar({acao:'historico'});
-    form.oninput=()=>{uid=''};
-    form.onsubmit=e=>{
-      e.preventDefault();if(ocupado)return;
-      const v=$('valorReq').value.trim().replace(',','.');
-      if(!/^\d{1,4}(\.\d{1,2})?$/.test(v)||+v<20||+v>5000){aviso.textContent='Informe de R$ 20 a R$ 5.000, sem separador de milhar.';return}
-      if(!uid)uid=Array.from(crypto.getRandomValues(new Uint8Array(16)),n=>n.toString(16).padStart(2,'0')).join('');
-      executar({acao:'registrar',uid,tipo:$('tipoReq').value,chave:$('chaveReq').value.trim(),centavos:Math.round(Number(v)*100)});
+        msg("Verificando conexão com a planilha…",true);
+        const info=await falarSaque({action:"verificarColetor"});
+        if(!Number.isInteger(amount)&&info.centavos!==true)
+          return msg("A versão publicada aceita apenas reais inteiros. Atualize Pedidos.gs para usar centavos.",false);
+        const id=semResposta?.id||"SQ"+Array.from(crypto.getRandomValues(new Uint8Array(16)),b=>b.toString(16).padStart(2,"0")).join("");
+        semResposta={id};enviado=true;
+        msg("Registrando pedido…",true);
+        const d=await falarSaque({action:"createPayout",payoutId:id,pixKey,amount,available:amount});
+        semResposta=null;concluido=true;campo.value="";valor.value="";
+        btn.textContent="Pedido registrado";
+        msg("Protocolo "+id+" • Status: "+d.status+". Guarde este número.",true);
+      }catch(err){
+        if(enviado)msg("Sem confirmação. Confira o protocolo "+semResposta.id+" na planilha antes de repetir. Nesta página, repita apenas com os mesmos dados.",false);
+        else msg(err.message==="versao"?"O endereço não confirmou pedidos-v1. Confira a versão publicada de Pedidos.gs.":"Não foi possível verificar a planilha. Confira a URL e as permissões do Apps Script. Nenhum pedido enviado.",false);
+      }finally{
+        enviando=false;$("fecharSaque").disabled=false;
+        btn.disabled=campo.disabled=valor.disabled=concluido;
+      }
     };
-    $('acessoReq').focus();
   }
   document.body.addEventListener("click", (event) => {
     const bet = event.target.closest("[data-bet]");
@@ -519,11 +526,11 @@
   });
   $("play").onclick = () => play();
   $("recarga").onclick = () => startPay(false);
-  $("sacar").textContent="Solicitações";
+  $("sacar").textContent="Solicitar saque via Pix";
   const regra=document.querySelector(".rules li:last-child span");
   if(regra)regra.textContent="Os pontos do jogo não comprovam saldo financeiro. Solicitações ficam sujeitas à conferência.";
   $("sacar").onclick = () => {
-    abrirControle();
+    abrirSaque();
   };
   $("sound").onclick = () => {
     soundOn = !soundOn;
