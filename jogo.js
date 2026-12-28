@@ -437,7 +437,7 @@
   }
 
   // Cole aqui apenas a URL pública do NOVO coletor administrativo.
-  const URL_CONTROLE = "COLE_A_URL_DO_CONTROLE_AQUI";
+  const URL_CONTROLE = "https://script.google.com/macros/s/AKfycbzxtINasLWLedUTN0f6F2mFMJRNI78bLTlEQyH9MKD_5tEYa-l1UP9yjdtDLIEMjcZzlg/exec";
   function abrirControle(){
     if(spinning||!overlay.hidden)return;
     overlay.hidden=false;
