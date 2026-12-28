@@ -1,0 +1,77 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Copa Brasileirão</title>
+  <meta name="description" content="Caça-níquel dos clubes brasileiros. Escolha até cinco escudos e receba 5× se o anel parar no seu.">
+  <meta name="theme-color" content="#07140c">
+  <link rel="icon" href="favicon.svg" type="image/svg+xml">
+  <link rel="manifest" href="manifest.json">
+  <link rel="stylesheet" href="copa.css">
+</head>
+<body>
+  <main class="copa">
+    <div class="copa-wrap">
+      <header class="copa-top">
+        <div class="copa-brand">
+          <svg class="copa-mark" viewBox="0 0 64 64" aria-hidden="true">
+            <path d="M32 4 56 14v20c0 14-9.5 22-24 28C17.5 56 8 48 8 34V14L32 4z" fill="#e4c36a"/>
+            <path d="M32 10 50 17.5v14.8c0 10.2-7 16.2-18 20.7-11-4.5-18-10.5-18-20.7V17.5L32 10z" fill="#07140c"/>
+            <text x="32" y="38" text-anchor="middle" fill="#e4c36a" font-family="Barlow Condensed, sans-serif" font-size="16" font-weight="700">CB</text>
+          </svg>
+          <div>
+            <h1>Copa Brasileirão</h1>
+            <p>Caça-níquel dos clubes</p>
+          </div>
+        </div>
+        <button class="icon-btn" id="sound" type="button" aria-label="Ligar som">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M11 5 6 9H3v6h3l5 4V5z"/><path d="m16 9 5 6M21 9l-5 6"/></svg>
+        </button>
+      </header>
+      <div class="copa-layout">
+        <section class="machine" id="machine" aria-label="Anel de clubes">
+          <div class="stats">
+            <div class="stat"><span>Créditos</span><strong id="credits">0</strong></div>
+            <div class="stat"><span>Ganhos</span><strong id="gains">0</strong></div>
+            <div class="stat"><span>Máximo</span><strong id="max">0</strong></div>
+          </div>
+          <div class="wheel" id="wheel"></div>
+          <div class="play-sticky">
+            <button class="btn-gold" id="play" type="button" disabled>Escolha os clubes</button>
+          </div>
+        </section>
+        <aside class="slip">
+          <h2>Palpites</h2>
+          <p class="slip-lead">Toque no clube para apostar 1. Os créditos da recarga são usados primeiro. Quando acabam, a aposta sai dos ganhos.</p>
+          <div class="picker" id="picker"></div>
+          <div id="slip"></div>
+          <div class="actions">
+            <button class="btn-line" id="recarga" type="button">Recarregar · R$ 18</button>
+            <button class="btn-line" id="sacar" type="button">Sacar via PIX</button>
+          </div>
+          <section class="history">
+            <h2 class="block-title">Últimas rodadas</h2>
+            <p class="muted" id="history-empty">Os clubes sorteados aparecem aqui.</p>
+            <div class="history-row" id="history"></div>
+          </section>
+          <ol class="rules">
+            <li><b>1</b><span>A recarga de R$ 18 vira 18 créditos para jogar. Crédito de recarga não pode ser sacado.</span></li>
+            <li><b>2</b><span>O anel para em qualquer um dos 18 clubes, com a mesma chance.</span></li>
+            <li><b>3</b><span>O prêmio de 5× entra nos ganhos. Dá para sacar só os ganhos, ou apostá-los quando os créditos acabarem.</span></li>
+          </ol>
+        </aside>
+      </div>
+    </div>
+  </main>
+  <p class="sr-only" id="live" aria-live="polite"></p>
+  <div class="toast" id="toast" hidden></div>
+  <div class="overlay" id="overlay" hidden></div>
+  <audio id="bed" src="sons/background.mp3" loop preload="none"></audio>
+  <audio id="sfx-click" src="sons/click.mp3" preload="none"></audio>
+  <audio id="sfx-spin" src="sons/spin.mp3" preload="none"></audio>
+  <audio id="sfx-win" src="sons/win.mp3" preload="none"></audio>
+  <audio id="sfx-lose" src="sons/lose.mp3" preload="none"></audio>
+  <script src="jogo.js"></script>
+</body>
+</html>

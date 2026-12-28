@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32">
+  <rect width="32" height="32" rx="7" fill="#07140c"/>
+  <path fill="#e4c36a" d="M16 2.4 26.4 6.2v9.6c0 6.7-4.3 11.4-10.4 14-6.1-2.6-10.4-7.3-10.4-14V6.2L16 2.4z"/>
+  <path fill="#1f8a45" d="M16 5.1 23.8 8.1v7.4c0 5-3.2 8.5-7.8 10.5-4.6-2-7.8-5.5-7.8-10.5V8.1L16 5.1z"/>
+  <text x="16" y="17.6" text-anchor="middle" font-family="Impact, 'Arial Narrow', sans-serif" font-size="9.2" font-weight="700" fill="#f4efe4" letter-spacing="-0.3">CB</text>
+</svg>
