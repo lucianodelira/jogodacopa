@@ -446,7 +446,7 @@
   }
   function abrirSaque(){
     if(spinning||!overlay.hidden)return;
-    const total=gains;
+    let total=0,ref=null;
     const fmt=n=>Number(n).toLocaleString('pt-BR',{style:'currency',currency:'BRL'});
     overlay.hidden=false;
     overlay.innerHTML=`<style>
@@ -469,8 +469,8 @@
     </style>
     <div id="sv4" class="modal" role="dialog" aria-modal="true" aria-labelledby="svTitulo">
       <div class="sv-head"><h2 id="svTitulo">Solicitar saque</h2><button type="button" id="svFechar" class="icon-btn" aria-label="Fechar">×</button></div>
-      <div class="sv-bal">Ganhos disponíveis <span id="svSaldo"></span></div>
-      <p>O pedido usa todos os ganhos exibidos, sem os créditos de recarga. O registro é para análise e não envia Pix.</p>
+      <div class="sv-bal">Valor conferido <span id="svSaldo"></span></div>
+      <p>O responsável confere o valor na planilha. O registro é para análise e não envia Pix.</p>
       <form id="svForm" autocomplete="off">
         <label for="svValor">Valor solicitado (mínimo R$ 20)</label>
         <input id="svValor" readonly aria-readonly="true">
@@ -478,12 +478,12 @@
         <input id="svPix" required placeholder="CPF, e-mail, celular ou chave aleatória" maxlength="77" spellcheck="false" autocomplete="off">
         <label for="svCpf">CPF do titular</label>
         <input id="svCpf" required inputmode="numeric" placeholder="000.000.000-00" maxlength="14" autocomplete="off">
-        <p>Ao solicitar, você envia o CPF, a chave Pix e o valor à planilha do responsável.</p>
+        <p>Ao solicitar, você envia o CPF, a chave Pix e a referência à planilha do responsável.</p>
         <p id="svMsg" role="status" style="color:#efd17e"></p>
         <button type="submit" class="btn-gold" id="svEnviar">Solicitar saque</button>
       </form>
       <h3>Histórico de saques</h3>
-      <p>Pedidos deste navegador</p>
+      <p>Pedidos deste navegador</p><details><summary>Identificação para conferência</summary><small id="svId" style="overflow-wrap:anywhere"></small></details>
       <div id="svLista"></div>
       <button type="button" id="svAtualizar" class="btn-line">Atualizar pedidos</button>
     </div>`;
@@ -531,17 +531,20 @@
         const r=await fetch(SAQUES,{method:'POST',headers:{'Content-Type':'text/plain;charset=utf-8'},credentials:'omit',cache:'no-store',referrerPolicy:'no-referrer',body:JSON.stringify({...dados,sessao}),signal:ctl.signal});
         if(!r.ok)throw Error();
         const d=await r.json();if(saiu)return;
-        if(!d.ok||d.versao!==4||!Array.isArray(d.pedidos)){
+        if(!d.ok||d.versao!==5||!Array.isArray(d.pedidos)){
           if(envio&&d.erro&&!d.erro.includes('Falha')){msg.textContent=d.erro;return}
           throw Error();
         }
-        pronto=true;listar(d.pedidos);
+        if(!Number.isSafeInteger(d.saldo)||d.saldo<0)throw Error();
+        total=d.saldo/100;ref=d.ref;
+        $('svValor').value=$('svSaldo').textContent=fmt(total);
+        $('svId').textContent=d.cliente;pronto=true;listar(d.pedidos);
         if(envio){pix.value=cpf.value='';uid=''}
-        msg.textContent=d.aviso||(pendente?'Você já tem um pedido em aberto.':total<MIN_WITHDRAW?'Para solicitar, alcance R$ 20 em ganhos.':'');
+        msg.textContent=d.aviso||(pendente?'Você já tem um pedido em aberto.':total<MIN_WITHDRAW?'Nenhum valor liberado para esta sessão.':'');
       }catch{
         if(saiu)return;
         pronto=false;
-        msg.textContent=envio?'Sem confirmação. Atualize os pedidos antes de repetir.':'Confira se o coletor publicado é pedidos-v4.';
+        msg.textContent=envio?'Sem confirmação. Atualize os pedidos antes de repetir.':'Confira se o coletor publicado é pedidos-v5.';
         if(!envio)lista.textContent='Não foi possível carregar o histórico.';
       }finally{
         clearTimeout(tempo);busy=false;pix.disabled=cpf.disabled=false;bloquear();
@@ -549,11 +552,10 @@
     }
     $('svForm').onsubmit=e=>{
       e.preventDefault();if(btn.disabled||busy||!pronto||pendente||total<MIN_WITHDRAW)return;
-      if(total!==gains||readNum('prize')!==total){msg.textContent='Os ganhos mudaram. Feche e reabra o menu.';return}
       const doc=cpf.value.replace(/\D/g,'');
       if(doc.length!==11){msg.textContent='Preencha o CPF com 11 dígitos.';return}
       if(!uid)uid='u'+sorteioId(16);
-      chamar({acao:'registrar',ganhos:total,cpf:doc,chave:pix.value.trim(),uid});
+      chamar({acao:'registrar',ref,cpf:doc,chave:pix.value.trim(),uid});
     };
     bloquear();
     try{sessao=sessaoSaque()}catch{msg.textContent='O navegador bloqueou o armazenamento da sessão.';atualizar.disabled=true;return}
