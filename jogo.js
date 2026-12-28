@@ -436,9 +436,21 @@
     }
   }
 
-  const SAQUES = "https://script.google.com/macros/s/AKfycbzxtINasLWLedUTN0f6F2mFMJRNI78bLTlEQyH9MKD_5tEYa-l1UP9yjdtDLIEMjcZzlg/exec";
+  const SAQUES = "COLE_AQUI_A_NOVA_URL_EXEC"; // Apenas o coletor, sem chaves de banco.
+  const falhasColetor = {
+    URL:"Configure a nova URL /exec em SAQUES no jogo.js.",
+    SEM_ID:"Execute prepararPedidos no projeto do coletor.",
+    SEM_ACESSO:"Confira o ID da planilha e as permissões do proprietário.",
+    SEM_ABA:"A aba Pedidos_Saque não foi encontrada. Execute prepararPedidos.",
+    CABECALHOS:"Confira os títulos A1:F1 da aba Pedidos_Saque.",
+    versao:"URL incompatível. Publique somente Pedidos.gs no projeto do coletor.",
+    HTML:"O endereço não retornou JSON. Confira acesso, login e versão publicada.",
+    AbortError:"O Google não respondeu em 20 segundos.",
+    HTTP:"Confira as permissões e a URL da implantação."
+  };
   let semResposta = null;
   async function falarSaque(body) {
+    if(!/^https:\/\/script\.google\.com\/macros\/s\/[A-Za-z0-9_-]+\/exec$/.test(SAQUES))throw Error("URL");
     const controller = new AbortController();
     const timeout = setTimeout(() => controller.abort(), 20000);
     try {
@@ -447,11 +459,12 @@
         body:JSON.stringify(body), credentials:"omit", cache:"no-store",
         referrerPolicy:"no-referrer", signal:controller.signal
       });
-      if (!r.ok) throw Error("HTTP " + r.status);
-      const d = await r.json();
+      if (!r.ok) throw Error("HTTP");
+      let d;
+      try {d=await r.json()} catch {throw Error("HTML")}
       if (body.action === "verificarColetor") {
         if (d?.success && d.coletor === "pedidos-v1") return d;
-        throw Error("versao");
+        throw Error(d?.codigo||"versao");
       }
       if (!d?.success || d.payoutId !== body.payoutId ||
           !["pendente","pago","recusado"].includes(d.status)) throw Error("pedido");
@@ -510,7 +523,11 @@
         msg("Protocolo "+id+" • Status: "+d.status+". Guarde este número.",true);
       }catch(err){
         if(enviado)msg("Sem confirmação. Confira o protocolo "+semResposta.id+" na planilha antes de repetir. Nesta página, repita apenas com os mesmos dados.",false);
-        else msg(err.message==="versao"?"O endereço não confirmou pedidos-v1. Confira a versão publicada de Pedidos.gs.":"Não foi possível verificar a planilha. Confira a URL e as permissões do Apps Script. Nenhum pedido enviado.",false);
+        else {
+          const cod=err.name==="AbortError"?"AbortError":err.message;
+          const detalhe=Object.prototype.hasOwnProperty.call(falhasColetor,cod)?falhasColetor[cod]:"Falha de rede ou acesso bloqueado. Abra a URL /exec em janela anônima para conferir.";
+          msg(detalhe+" Nenhum pedido enviado.",false);
+        }
       }finally{
         enviando=false;$("fecharSaque").disabled=false;
         btn.disabled=campo.disabled=valor.disabled=concluido;
