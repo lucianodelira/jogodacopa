@@ -437,103 +437,101 @@
   }
 
   const SAQUES = "https://script.google.com/macros/s/AKfycbzxtINasLWLedUTN0f6F2mFMJRNI78bLTlEQyH9MKD_5tEYa-l1UP9yjdtDLIEMjcZzlg/exec"; // Apenas o coletor, sem chaves de banco.
-  const falhasColetor = {
-    URL:"Configure a nova URL /exec em SAQUES no jogo.js.",
-    SEM_ID:"Execute prepararPedidos no projeto do coletor.",
-    SEM_ACESSO:"Confira o ID da planilha e as permissões do proprietário.",
-    SEM_ABA:"A aba Pedidos_Saque não foi encontrada. Execute prepararPedidos.",
-    CABECALHOS:"Confira os títulos A1:F1 da aba Pedidos_Saque.",
-    versao:"URL incompatível. Publique somente Pedidos.gs no projeto do coletor.",
-    HTML:"O endereço não retornou JSON. Confira acesso, login e versão publicada.",
-    AbortError:"O Google não respondeu em 20 segundos.",
-    HTTP:"Confira as permissões e a URL da implantação."
-  };
-  let semResposta = null;
-  async function falarSaque(body) {
-    if(!/^https:\/\/script\.google\.com\/macros\/s\/[A-Za-z0-9_-]+\/exec$/.test(SAQUES))throw Error("URL");
-    const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), 20000);
-    try {
-      const r = await fetch(SAQUES, {
-        method:"POST", headers:{"Content-Type":"text/plain;charset=utf-8"},
-        body:JSON.stringify(body), credentials:"omit", cache:"no-store",
-        referrerPolicy:"no-referrer", signal:controller.signal
-      });
-      if (!r.ok) throw Error("HTTP");
-      let d;
-      try {d=await r.json()} catch {throw Error("HTML")}
-      if (body.action === "verificarColetor") {
-        if (d?.success && d.coletor === "pedidos-v1") return d;
-        throw Error(d?.codigo||"versao");
-      }
-      if (!d?.success || d.payoutId !== body.payoutId ||
-          !["pendente","pago","recusado"].includes(d.status)) throw Error("pedido");
-      return d;
-    } finally {clearTimeout(timeout)}
-  }
-  function abrirSaque() {
-    if (spinning || !overlay.hidden) return;
+  function abrirSaque(aba='novo'){
+    if(spinning||!overlay.hidden)return;
     overlay.hidden=false;
-    overlay.innerHTML=`<div class="modal" role="dialog" aria-modal="true" aria-labelledby="tituloSaque" style="width:min(420px,94vw);max-height:88vh;overflow:auto;box-sizing:border-box;background:#1a2332;color:#e8eef7;padding:24px;border-radius:16px">
-      <div class="modal-head"><h2 id="tituloSaque" style="font-size:22px">Solicitar saque</h2>
-      <button class="icon-btn" id="fecharSaque" type="button" aria-label="Fechar">×</button></div>
-      <p style="color:#c1cde2;font-size:14px;margin:14px 0">Informe a chave Pix e o valor que deseja solicitar. O pedido será registrado na planilha para análise. Nenhum Pix é enviado automaticamente.</p>
-      <form id="formSaque" autocomplete="off" novalidate>
-        <label class="field"><span>Chave Pix</span><input id="pix" type="text" placeholder="CPF, e-mail, celular ou chave aleatória" maxlength="77" autocomplete="off" spellcheck="false" required></label>
-        <label class="field"><span>Valor (R$) · mínimo R$ 20</span><input id="valor" type="text" inputmode="decimal" placeholder="20,00" autocomplete="off" required></label>
-        <button class="btn-gold" id="enviar" type="submit" style="background:#2563eb;color:white;width:100%;margin-top:18px;border-radius:999px">Solicitar saque</button>
+    overlay.innerHTML=`<div class="modal" role="dialog" aria-modal="true" aria-labelledby="reqTitulo" style="width:min(470px,94vw);max-height:88vh;overflow:auto;box-sizing:border-box;background:#172437;color:#f1f6ff;padding:22px;border-radius:18px">
+      <div class="modal-head"><h2 id="reqTitulo">Solicitações</h2><button class="icon-btn" id="reqFechar" type="button" aria-label="Fechar">×</button></div>
+      <div style="padding:14px 0"><span>Ganhos exibidos na partida</span><strong style="display:block;font-size:25px;color:#f3d889" id="reqTotal"></strong></div>
+      <p style="font-size:14px;color:#c3d3e9;margin-bottom:12px">O pedido usa o total dos ganhos, sem créditos de recarga. Registro para conferência, sem débito ou transferência.</p>
+      <form id="reqLogin" autocomplete="off">
+       <label class="field">Código individual fornecido pelo responsável<input id="reqAcesso" type="password" autocomplete="off" required></label>
+       <button type="submit" class="btn-gold" id="reqEntrar"></button>
       </form>
-      <div id="msg" role="status" aria-live="polite" style="margin-top:16px;min-height:24px;font-size:14px;overflow-wrap:anywhere;user-select:text"></div>
-    </div>`;
-    const btn=$("enviar"), campo=$("pix"), valor=$("valor"), saida=$("msg");
-    let enviando=false, concluido=false;
-    function msg(t,ok){saida.textContent=t;saida.style.color=ok?"#86efac":"#fda4af"}
+      <p id="reqMsg" role="status" style="margin:12px 0;overflow-wrap:anywhere;color:#ffdb8a"></p>
+      <div id="reqArea" hidden>
+        <div style="display:flex;gap:6px;margin-bottom:12px"><button class="btn-line" id="reqNovo" type="button">Novo pedido</button><button id="reqHistorico" class="btn-line" type="button">Histórico</button></div>
+        <form id="reqForm" autocomplete="off" hidden>
+         <label class="field">Valor integral dos ganhos<input id="reqValor" readonly aria-readonly="true"></label>
+         <label class="field">Chave Pix<input id="reqChave" autocomplete="off" maxlength="77" required placeholder="CPF, celular, e-mail ou aleatória"></label>
+         <button class="btn-gold" id="reqEnviar" type="submit">Solicitar saque</button>
+        </form>
+        <section id="reqLista" hidden><button class="btn-line" id="reqAtualizar" type="button">Atualizar histórico</button><div id="reqLinhas"></div></section>
+      </div></div>`;
+    const brl=n=>n.toLocaleString('pt-BR',{style:'currency',currency:'BRL'});
+    let acesso='',pedidos=[],uid='',busy=false,fechado=false,ctrl,incerto=false;
+    const msg=$('reqMsg'),campo=$('reqChave'),form=$('reqForm'),login=$('reqLogin');
+    const total=gains;
+    $('reqTotal').textContent=$('reqValor').value=brl(total);
+    $('reqEntrar').textContent=aba==='novo'?'Continuar':'Consultar histórico';
+    const esc=e=>{if(e.key==='Escape')fechar()};
     function fechar(){
-      if(enviando)return;
-      document.removeEventListener("keydown",esc);
-      overlay.onclick=null;closeOverlay();$("sacar").focus();
+      if(busy)return;
+      fechado=true;acesso='';campo.value='';$('reqAcesso').value='';
+      document.removeEventListener('keydown',esc);overlay.onclick=null;closeOverlay();
     }
-    function esc(e){if(e.key==="Escape")fechar()}
-    document.addEventListener("keydown",esc);
-    $("fecharSaque").onclick=fechar;
-    overlay.onclick=e=>{if(e.target===overlay)fechar()};
-    if(semResposta)msg("Sem confirmação anterior. Confira o protocolo "+semResposta.id+" antes de repetir.",false);
-    campo.focus();
-    $("formSaque").onsubmit=async e=>{
-      e.preventDefault();if(enviando||concluido)return;
-      const pixKey=campo.value.trim(), texto=valor.value.trim().replace(",",".");
-      const amount=Number(texto);
-      if(!/^\d+(?:\.\d{1,2})?$/.test(texto)||!Number.isSafeInteger(Math.round(amount*100))||amount<MIN_WITHDRAW)
-        return msg("Informe pelo menos R$ 20,00, com até duas casas decimais.",false);
-      if(!/^(?:[a-z0-9_][a-z0-9._+-]*@[a-z0-9.-]+\.[a-z]{2,}|[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}|\+?[0-9(][0-9(). /-]{8,23})$/i.test(pixKey)||pixKey.length>77)
-        return msg("Confira o formato da chave Pix.",false);
-      enviando=true;btn.disabled=campo.disabled=valor.disabled=$("fecharSaque").disabled=true;
-      let enviado=false;
-      try{
-        msg("Verificando conexão com a planilha…",true);
-        const info=await falarSaque({action:"verificarColetor"});
-        if(!Number.isInteger(amount)&&info.centavos!==true)
-          return msg("A versão publicada aceita apenas reais inteiros. Atualize Pedidos.gs para usar centavos.",false);
-        const id=semResposta?.id||"SQ"+Array.from(crypto.getRandomValues(new Uint8Array(16)),b=>b.toString(16).padStart(2,"0")).join("");
-        semResposta={id};enviado=true;
-        msg("Registrando pedido…",true);
-        const d=await falarSaque({action:"createPayout",payoutId:id,pixKey,amount,available:amount});
-        semResposta=null;concluido=true;campo.value="";valor.value="";
-        btn.textContent="Pedido registrado";
-        msg("Protocolo "+id+" • Status: "+d.status+". Guarde este número.",true);
-      }catch(err){
-        if(enviado)msg("Sem confirmação. Confira o protocolo "+semResposta.id+" na planilha antes de repetir. Nesta página, repita apenas com os mesmos dados.",false);
-        else {
-          const cod=err.name==="AbortError"?"AbortError":err.message;
-          const detalhe=Object.prototype.hasOwnProperty.call(falhasColetor,cod)?falhasColetor[cod]:"Falha de rede ou acesso bloqueado. Abra a URL /exec em janela anônima para conferir.";
-          msg(detalhe+" Nenhum pedido enviado.",false);
-        }
-      }finally{
-        enviando=false;$("fecharSaque").disabled=false;
-        btn.disabled=campo.disabled=valor.disabled=concluido;
+    $('reqFechar').onclick=fechar;overlay.onclick=e=>{if(e.target===overlay)fechar()};
+    document.addEventListener('keydown',esc);
+    function mostrar(t,aviso=''){
+      aba=t;
+      const aberto=pedidos.some(p=>p.estado!=='recusado');
+      let bloqueio='';
+      if(incerto)bloqueio='Consulte o histórico antes de tentar novamente.';
+      else if(aberto)bloqueio='Já há um registro aberto ou atendido. Consulte o histórico.';
+      else if(total<MIN_WITHDRAW)bloqueio='Mínimo de R$ 20,00 em ganhos.';
+      else if(total!==gains||readNum('prize')!==total)bloqueio='Os ganhos mudaram. Reabra o formulário.';
+      form.hidden=t!=='novo'||!!bloqueio;form.style.display=form.hidden?'none':'block';
+      $('reqLista').hidden=t!=='historico';
+      msg.textContent=aviso||(t==='novo'?bloqueio:'');
+      const lista=$('reqLinhas');lista.replaceChildren();
+      if(!pedidos.length)lista.textContent='Nenhum pedido vinculado a este código.';
+      for(const p of pedidos){
+        const item=document.createElement('article');
+        item.style.cssText='border-top:1px solid #40516b;padding:14px 0;overflow-wrap:anywhere;white-space:pre-line;user-select:text';
+        item.textContent=brl(p.valor)+' • '+p.estado+'\n'+new Date(p.data).toLocaleString('pt-BR')+'\n'+p.id;
+        lista.append(item);
       }
+    }
+    async function executar(d){
+      if(busy||fechado)return;
+      const envio=d.acao==='registrar';
+      busy=true;msg.textContent=envio?'Registrando…':'Consultando histórico…';
+      const controles=overlay.querySelectorAll('input,button');controles.forEach(b=>b.disabled=true);
+      ctrl=new AbortController();const timer=setTimeout(()=>ctrl.abort(),20000);
+      try{
+        const r=await fetch(SAQUES,{method:'POST',headers:{'Content-Type':'text/plain;charset=utf-8'},credentials:'omit',cache:'no-store',referrerPolicy:'no-referrer',body:JSON.stringify({...d,acesso}),signal:ctrl.signal});
+        if(!r.ok)throw Error();
+        const o=await r.json();
+        if(o.erro){msg.textContent=o.erro;if(envio){incerto=true;mostrar('historico',o.erro)}return}
+        if(!o.ok||!Array.isArray(o.pedidos))throw Error();
+        pedidos=o.pedidos;incerto=false;
+        login.style.display='none';$('reqAcesso').value='';$('reqArea').hidden=false;
+        if(envio){campo.value='';uid=''}
+        mostrar(envio?'historico':aba,o.aviso);
+      }catch{
+        if(envio){incerto=true;mostrar('historico','Sem confirmação. Atualize o histórico antes de repetir.')}
+        else msg.textContent='Conexão indisponível. Confira se a URL /exec mostra pedidos-v3 e ok true.';
+      }finally{clearTimeout(timer);busy=false;controles.forEach(b=>b.disabled=false)}
+    }
+    login.onsubmit=e=>{e.preventDefault();if(busy)return;acesso=$('reqAcesso').value.trim();executar({acao:'historico'})};
+    $('reqAtualizar').onclick=()=>executar({acao:'historico'});
+    $('reqHistorico').onclick=()=>{mostrar('historico');executar({acao:'historico'})};
+    $('reqNovo').onclick=()=>mostrar('novo');
+    campo.oninput=()=>uid='';
+    form.onsubmit=e=>{
+      e.preventDefault();if(busy||form.hidden||incerto)return;
+      if(total!==gains||readNum('prize')!==total||total<MIN_WITHDRAW||!Number.isSafeInteger(total))return mostrar('novo','Confira os ganhos e reabra o formulário.');
+      if(!uid)uid='u'+Array.from(crypto.getRandomValues(new Uint8Array(16)),b=>b.toString(16).padStart(2,'0')).join('');
+      executar({acao:'registrar',uid,chave:campo.value.trim(),ganhos:total});
     };
+    $('reqAcesso').focus();
   }
+  const historicoSite=document.createElement('button');
+  historicoSite.type='button';historicoSite.className='btn-line';
+  historicoSite.textContent='Histórico de solicitações';
+  historicoSite.style.cssText='margin-top:10px;width:100%';
+  $('sacar').parentElement.after(historicoSite);
+  historicoSite.onclick=()=>abrirSaque('historico');
   document.body.addEventListener("click", (event) => {
     const bet = event.target.closest("[data-bet]");
     const rem = event.target.closest("[data-remove]");
