@@ -436,99 +436,78 @@
     }
   }
 
-  async function syncPayouts() {
-    let refund = 0;
-    for (const item of withdrawals) {
-      if (item.status !== "pendente") continue;
-      try {
-        const data = await pix(`action=getPayoutStatus&payoutId=${encodeURIComponent(item.id)}`);
-        const status = String(data.status || "").toLowerCase();
-        if (status === "recusado" || status === "rejected" || status === "canceled" || status === "cancelled") {
-          refund += Number(item.amount) || 0;
-          item.status = "devolvido";
-        } else if (status === "pago" || status === "paid" || status === "approved" || status === "enviado" || status === "completed") {
-          item.status = "pago";
-        }
-      } catch {
-        /* tenta de novo quando o saque abrir */
-      }
-    }
-    if (refund) {
-      gains += refund;
-      notify(`${money(refund)} voltou para os ganhos. O caixa recusou o saque.`);
-    }
-    localStorage.setItem("withdrawals", JSON.stringify(withdrawals));
-    render();
+  const SAQUES='https://script.google.com/macros/s/AKfycbzxtINasLWLedUTN0f6F2mFMJRNI78bLTlEQyH9MKD_5tEYa-l1UP9yjdtDLIEMjcZzlg/exec';
+  let ocupado=false;
+  const gravar=()=>{localStorage.setItem('withdrawals',JSON.stringify(withdrawals));render()};
+  async function falar(body){
+    const controller=new AbortController();
+    const timeout=setTimeout(()=>controller.abort(),20000);
+    try{
+      const r=await fetch(SAQUES,{method:'POST',headers:{'Content-Type':'text/plain;charset=utf-8'},body:JSON.stringify(body),credentials:'omit',signal:controller.signal});
+      if(!r.ok)throw Error();
+      const d=await r.json();
+      if(body.action==="verificarColetor"&&d.success&&d.coletor==="pedidos-v1")return true;
+      if(!d.success||d.payoutId!==body.payoutId||!['pendente','pago','recusado'].includes(d.status))throw Error();
+      return d.status;
+    }finally{clearTimeout(timeout)}
   }
-
-  function openCash() {
-    overlay.hidden = false;
-    const list = withdrawals
-      .map((item) => `<li><b>${item.id} · ${money(item.amount)} · ${item.status || "pendente"}</b>${item.key}</li>`)
-      .join("");
-    overlay.innerHTML = `<div class="modal" role="dialog" aria-modal="true">
-      <div class="modal-head"><div><h2>Saque PIX</h2><p class="price">Ganhos disponíveis ${money(gains)}</p></div>
-      <button class="icon-btn" type="button" id="close" aria-label="Fechar">×</button></div>
-      <p class="muted" style="margin-top:12px">Só os ganhos entram no saque. O pedido fica retido até o caixa aprovar. Se for recusado, o valor volta para os ganhos. Mínimo ${money(MIN_WITHDRAW)}.</p>
-      <label class="field"><span>Valor dos ganhos</span><input id="amount" inputmode="numeric" value="${MIN_WITHDRAW}"></label>
-      <label class="field"><span>Chave PIX</span><input id="key" maxlength="77" placeholder="CPF, e-mail, +5583999999999 ou aleatória"></label>
-      <div class="actions"><button class="btn-gold" type="button" id="send">Pedir saque</button></div>
-      ${list ? `<ul class="withdraw-list">${list}</ul>` : ""}
-    </div>`;
-    $("close").onclick = closeOverlay;
-    overlay.onclick = (event) => {
-      if (event.target === overlay) closeOverlay();
+  function atualizar(w,status){
+    if(!['pendente','verificar'].includes(w.status))return;
+    if(status==='recusado'){gains+=w.amount;w.status='devolvido'}
+    else w.status=status;
+    gravar();
+  }
+  function abrirPedidos(msg=''){
+    overlay.hidden=false;
+    const incerto=withdrawals.find(w=>w.origem==='planilha1'&&w.status==='verificar');
+    const hist=withdrawals.map(w=>{
+      const id=String(w.id).replace(/[^a-z0-9-]/gi,'').slice(0,36);
+      const situacao=String(w.status).replace(/[^a-z]/gi,'');
+      return '<li style="overflow-wrap:anywhere"><b>'+money(Number(w.amount))+' · '+situacao+'</b><br>'+id+'</li>';
+    }).join('');
+    overlay.innerHTML=`<div class="modal" role="dialog" aria-modal="true" style="max-height:88vh;overflow:auto">
+    <div class="modal-head"><div><h2>Solicitar saque</h2><p class="price">Ganhos disponíveis ${money(gains)}</p></div>
+    <button class="icon-btn" id="close" type="button" aria-label="Fechar">×</button></div>
+    <p class="muted">Solicitação para análise. Nenhum Pix é enviado automaticamente. Use dados fictícios no teste.</p>
+    <p id="avisoPedido" role="status" style="margin:12px 0;color:#f1ce73"></p>
+    <label class="field">Valor solicitado (mínimo R$ 20)<input type="number" id="amount" min="20" step="1" ${incerto?'readonly':''} value="${incerto?Number(incerto.amount):gains}"></label>
+    <label class="field">Chave Pix<input id="key" autocomplete="off" maxlength="77" placeholder="CPF, celular, e-mail ou chave aleatória"></label>
+    <div class="actions"><button class="btn-gold" id="send" type="button">${incerto?'Reenviar mesmo protocolo':'Solicitar saque'}</button>
+    <button class="btn-line" id="sync" type="button">Atualizar pedidos</button></div>
+    <ul class="withdraw-list">${hist}</ul></div>`;
+    const avisar=t=>$('avisoPedido').textContent=t;
+    avisar(msg||(incerto?'Pedido sem confirmação. Atualize os pedidos ou repita com a mesma chave.':''));
+    $('close').onclick=()=>{if(!ocupado)closeOverlay()};
+    overlay.onclick=e=>{if(e.target===overlay&&!ocupado)closeOverlay()};
+    const travar=()=>{ocupado=true;['send','close','sync','amount','key'].forEach(i=>$(i).disabled=true)};
+    $('sync').onclick=async()=>{
+      if(ocupado)return;
+      travar();avisar('Consultando pedidos…');
+      let falhas=0;
+      try{
+        const lista=withdrawals.filter(w=>w.origem==='planilha1'&&['pendente','verificar'].includes(w.status));
+        for(let i=0;i<lista.length;i+=3)await Promise.all(lista.slice(i,i+3).map(async w=>{
+          try{atualizar(w,await falar({action:'getPayoutStatus',payoutId:w.id}))}catch{falhas++}
+        }));
+      }finally{ocupado=false;abrirPedidos(falhas?'Há pedidos sem confirmação. Confira a planilha.':'Lista atualizada.')}
     };
-    $("amount").oninput = (event) => {
-      event.target.value = event.target.value.replace(/[^\d]/g, "");
-    };
-    $("send").onclick = async () => {
-      const amount = Math.floor(Number($("amount").value));
-      const key = $("key").value.trim();
-      if (!Number.isFinite(amount) || amount < MIN_WITHDRAW) return notify(`Saque mínimo: ${money(MIN_WITHDRAW)}.`, true);
-      if (amount > gains) return notify("Só os ganhos podem ser sacados. Créditos de recarga não saem.", true);
-      if (key.length < 5 || key.length > 77) return notify("Informe uma chave PIX válida.", true);
-      const button = $("send");
-      button.disabled = true;
-      button.textContent = "Enviando pedido…";
-      try {
-        const data = await pix(
-          `action=createPayout&amount=${amount}&pixKey=${encodeURIComponent(key)}&key=${encodeURIComponent(key)}`,
-        );
-        if (!data.success) {
-          const raw = String(data.message || data.error || "");
-          const unsupported = raw.toLowerCase().includes("inválida") || raw.toLowerCase().includes("invalida");
-          notify(
-            unsupported
-              ? "O caixa ainda não recebe pedidos. Publique a nova versão do script. Os ganhos continuam na banca."
-              : raw || "O caixa não registrou o saque. Os ganhos continuam na banca.",
-            true,
-          );
-          button.disabled = false;
-          button.textContent = "Pedir saque";
-          return;
-        }
-        gains -= amount;
-        const entry = {
-          id: String(data.payoutId || `SQ${Date.now().toString(36).toUpperCase()}`),
-          amount,
-          key,
-          at: Date.now(),
-          status: "pendente",
-        };
-        withdrawals = [entry, ...withdrawals].slice(0, 8);
-        localStorage.setItem("withdrawals", JSON.stringify(withdrawals));
-        render();
-        notify("Pedido na fila do caixa. O PIX sai só depois da aprovação.");
-        openCash();
-      } catch {
-        notify("Falha ao falar com o caixa. Nada foi debitado.", true);
-        button.disabled = false;
-        button.textContent = "Pedir saque";
-      }
+    $('send').onclick=async()=>{
+      if(ocupado)return;
+      const amount=Number($('amount').value),pixKey=$('key').value.trim();
+      if(!Number.isSafeInteger(amount)||amount<MIN_WITHDRAW||(!incerto&&amount>gains))return avisar('Informe um valor inteiro de R$ 20 até o total disponível.');
+      if(!/^(?:[a-z0-9_][a-z0-9._+-]*@[a-z0-9.-]+\.[a-z]{2,}|[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}|\+?[0-9(][0-9(). /-]{8,23})$/i.test(pixKey)||pixKey.length>77)return avisar('Confira o formato da chave Pix.');
+      const w=incerto||{id:'SQ'+Array.from(crypto.getRandomValues(new Uint8Array(16)),b=>b.toString(16).padStart(2,'0')).join(''),amount,available:gains,at:Date.now(),origem:'planilha1',status:'verificar'};
+      travar();avisar('Registrando pedido…');
+      let msg;
+      try{
+        if(!incerto){await falar({action:"verificarColetor"});withdrawals.unshift(w);gains-=amount;gravar()}
+        const status=await falar({action:'createPayout',payoutId:w.id,pixKey,amount:w.amount,available:w.available});
+        atualizar(w,status);
+        msg='Pedido registrado. Estado atual — '+w.status+'.';
+      }catch{msg=!withdrawals.includes(w)?'Coletor indisponível. Confira a implantação. Nenhum valor reservado.':'Sem confirmação. Valor reservado. Atualize ou reenvie com a mesma chave e protocolo. Confira se o coletor está publicado.'}
+      finally{ocupado=false;abrirPedidos(msg)}
     };
   }
-
   document.body.addEventListener("click", (event) => {
     const bet = event.target.closest("[data-bet]");
     const rem = event.target.closest("[data-remove]");
@@ -539,7 +518,7 @@
   $("play").onclick = () => play();
   $("recarga").onclick = () => startPay(false);
   $("sacar").onclick = () => {
-    syncPayouts().finally(() => openCash());
+    if(!spinning&&!ocupado)abrirPedidos();
   };
   $("sound").onclick = () => {
     soundOn = !soundOn;
