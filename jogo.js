@@ -702,13 +702,12 @@
           signal: ctl.signal
         });
 
-        if (!r.ok) throw Error('HTTP ' + r.status);
+        if (!r.ok) throw Error();
         const d = await r.json();
         if (saiu) return;
 
-        // Mostra a resposta real do servidor para diagnóstico
         if (!d.ok) {
-          msg.textContent = (d.erro || 'Falha no servidor') + ' | Resposta: ' + JSON.stringify(d);
+          msg.textContent = d.erro || 'Falha ao registrar o pedido.';
           return;
         }
 
