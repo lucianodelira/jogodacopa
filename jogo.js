@@ -78,16 +78,14 @@
   let syncing = false;
   let unsubscribeWallet = null;
   let walletUpdateTimeout = 0;
-  let firebaseReady = false; // só permite escrita depois da carga inicial
 
   function scheduleWalletUpdate() {
-    if (!firebaseReady) return; // bloqueia escrita prematura
     clearTimeout(walletUpdateTimeout);
     walletUpdateTimeout = setTimeout(updateWalletInFirebase, 400);
   }
 
   async function updateWalletInFirebase() {
-    if (!firebaseReady || !window.usuarioAtual || !window.firebaseDb || !window.firebaseDB || syncing) return;
+    if (!window.usuarioAtual || !window.firebaseDb || !window.firebaseDB || syncing) return;
     const uid = window.usuarioAtual.uid;
     const DB = window.firebaseDB;
     const db = window.firebaseDb;
@@ -133,13 +131,26 @@
         const remoteGains = Math.floor(Number(data.saldoConfirmado) || 0);
         const remoteCredits = data.credits !== undefined ? Math.floor(Number(data.credits) || 0) : null;
 
-        // Sempre prioriza o valor remoto na carga inicial
-        gains = remoteGains;
-        if (remoteCredits !== null) credits = remoteCredits;
-        save(); // só localStorage; a escrita no Firebase ainda está bloqueada
-        render();
+        // Migração: se Firestore estiver zerado e local tiver saldo, empurra o local
+        if (remoteGains === 0 && (remoteCredits === null || remoteCredits === 0) && (credits > 0 || gains > 0)) {
+          await DB.setDoc(
+            ref,
+            {
+              saldoConfirmado: gains,
+              credits: credits,
+              saldoReservado: 0,
+              ultimaAtualizacao: DB.serverTimestamp(),
+            },
+            { merge: true }
+          );
+        } else {
+          gains = remoteGains;
+          if (remoteCredits !== null) credits = remoteCredits;
+          save(); // persiste localmente o valor remoto
+          render();
+        }
       } else {
-        // Cria o documento com o saldo local atual (só se não existir)
+        // Cria o documento com o saldo local atual
         await DB.setDoc(ref, {
           saldoConfirmado: gains,
           credits: credits,
@@ -147,9 +158,6 @@
           ultimaAtualizacao: DB.serverTimestamp(),
         });
       }
-
-      // Só libera escrita no Firebase depois da carga
-      firebaseReady = true;
 
       // Listener em tempo real
       if (unsubscribeWallet) unsubscribeWallet();
@@ -161,15 +169,12 @@
         if (newGains !== gains || newCredits !== credits) {
           gains = newGains;
           credits = newCredits;
-          // Atualiza local sem disparar nova escrita
-          localStorage.setItem("credits", String(credits));
-          localStorage.setItem("prize", String(gains));
+          save();
           render();
         }
       });
     } catch (e) {
       console.warn("Erro ao carregar carteira do Firebase", e);
-      firebaseReady = true; // libera mesmo em erro para não travar o jogo
     }
   }
   // === Fim Firebase ===
