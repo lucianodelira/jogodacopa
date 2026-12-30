@@ -79,10 +79,12 @@
   let unsubscribeWallet = null;
   let walletUpdateTimeout = 0;
   let firebaseReady = false;
+  let pendingSync = false;
 
   function scheduleWalletUpdate() {
     if (!firebaseReady) return;
     clearTimeout(walletUpdateTimeout);
+    pendingSync = true;
     walletUpdateTimeout = setTimeout(updateWalletInFirebase, 400);
   }
 
@@ -99,6 +101,7 @@
         credits: credits,
         ultimaAtualizacao: DB.serverTimestamp(),
       });
+      pendingSync = false;
     } catch (e) {
       try {
         await DB.setDoc(
@@ -111,8 +114,10 @@
           },
           { merge: true }
         );
+        pendingSync = false;
       } catch (err) {
         console.warn("Falha ao sincronizar carteira", err);
+        pendingSync = true;
       }
     } finally {
       syncing = false;
@@ -130,18 +135,25 @@
       const snap = await DB.getDoc(ref);
       if (snap.exists()) {
         const data = snap.data();
+        // Firebase é a fonte da verdade
         gains = Math.floor(Number(data.saldoConfirmado) || 0);
-        if (data.credits !== undefined) credits = Math.floor(Number(data.credits) || 0);
+        credits = data.credits !== undefined ? Math.floor(Number(data.credits) || 0) : 0;
         localStorage.setItem("credits", String(credits));
         localStorage.setItem("prize", String(gains));
         render();
       } else {
+        // Documento novo: inicia zerado (não confia no localStorage)
+        gains = 0;
+        credits = 0;
+        localStorage.setItem("credits", "0");
+        localStorage.setItem("prize", "0");
         await DB.setDoc(ref, {
-          saldoConfirmado: gains,
-          credits: credits,
+          saldoConfirmado: 0,
+          credits: 0,
           saldoReservado: 0,
           ultimaAtualizacao: DB.serverTimestamp(),
         });
+        render();
       }
       firebaseReady = true;
 
@@ -160,8 +172,9 @@
         }
       });
     } catch (e) {
-      console.warn("Erro ao carregar carteira do Firebase", e);
-      firebaseReady = true;
+      console.warn("Erro ao carregar carteira do Firebase — operando em modo offline/local até reconectar", e);
+      // Não marca firebaseReady = true para não sobrescrever o Firestore com dados locais potencialmente desatualizados
+      notify("Sem conexão com a carteira. Os valores podem estar desatualizados.", true);
     }
   }
   // === Fim Firebase ===
@@ -666,12 +679,37 @@
       busy = true;
       bloquear();
       pix.disabled = cpf.disabled = envio;
-      msg.textContent = envio ? "Registrando pedido…" : "Processando…";
+      msg.textContent = envio ? "Reservando saldo…" : "Processando…";
 
       ctl = new AbortController();
       const tempo = setTimeout(() => ctl.abort(), 20000);
 
+      let saldoOriginal = 0;
+      let reservado = false;
+
       try {
+        // 1) Reserva / zera no Firebase ANTES de chamar o Apps Script
+        if (envio) {
+          const DB = window.firebaseDB;
+          const db = window.firebaseDb;
+          const ref = DB.doc(db, "carteiras", window.usuarioAtual.uid);
+          const snap = await DB.getDoc(ref);
+          if (!snap.exists()) throw new Error("Carteira não encontrada");
+          saldoOriginal = Math.floor(Number(snap.data().saldoConfirmado) || 0);
+          if (saldoOriginal < MIN_WITHDRAW) throw new Error("Saldo insuficiente");
+
+          await DB.updateDoc(ref, {
+            saldoConfirmado: 0,
+            saldoReservado: saldoOriginal,
+            ultimaAtualizacao: DB.serverTimestamp(),
+          });
+          reservado = true;
+          gains = 0;
+          save();
+          render();
+          msg.textContent = "Saldo reservado. Registrando pedido…";
+        }
+
         const r = await fetch(SAQUES, {
           method: "POST",
           headers: { "Content-Type": "text/plain;charset=utf-8" },
@@ -687,33 +725,47 @@
         if (saiu) return;
 
         if (!d.ok) {
-          msg.textContent = (d.erro || "Falha no servidor") + " | " + JSON.stringify(d);
-          return;
+          throw new Error(d.erro || "Falha no servidor");
         }
 
         if (envio) {
+          // Sucesso: limpa a reserva
           try {
             const DB = window.firebaseDB;
             const db = window.firebaseDb;
             await DB.updateDoc(DB.doc(db, "carteiras", window.usuarioAtual.uid), {
-              saldoConfirmado: 0,
-              ultimaAtualizacao: DB.serverTimestamp()
+              saldoReservado: 0,
+              ultimaAtualizacao: DB.serverTimestamp(),
             });
-            gains = 0;
-            save();
-            render();
           } catch (err) {
-            console.warn("Não foi possível zerar o saldo no Firebase", err);
+            console.warn("Não foi possível limpar saldoReservado", err);
           }
           pix.value = cpf.value = "";
           uid = "";
-          msg.textContent = "Pedido registrado na planilha. Os ganhos foram debitados. Aguarde a análise.";
+          msg.textContent = "Pedido registrado. Os ganhos foram debitados. Aguarde a análise.";
           pronto = false;
           bloquear();
         }
-      } catch {
+      } catch (err) {
         if (saiu) return;
-        msg.textContent = "Erro de comunicação. Feche e abra o menu para tentar novamente.";
+        // Rollback se reservamos mas o Apps Script falhou
+        if (reservado) {
+          try {
+            const DB = window.firebaseDB;
+            const db = window.firebaseDb;
+            await DB.updateDoc(DB.doc(db, "carteiras", window.usuarioAtual.uid), {
+              saldoConfirmado: saldoOriginal,
+              saldoReservado: 0,
+              ultimaAtualizacao: DB.serverTimestamp(),
+            });
+            gains = saldoOriginal;
+            save();
+            render();
+          } catch (rbErr) {
+            console.warn("Falha no rollback do saldo", rbErr);
+          }
+        }
+        msg.textContent = (err.message || "Erro de comunicação") + ". Tente novamente.";
       } finally {
         clearTimeout(tempo);
         busy = false;

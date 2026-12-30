@@ -121,6 +121,17 @@ try{
  const DB=await import(base+'firebase-firestore.js');
  const db=DB.getFirestore(app);
 
+ // Persistência offline (IndexedDB)
+ try {
+  await DB.enableIndexedDbPersistence(db);
+ } catch (err) {
+  if (err.code === 'failed-precondition') {
+   console.warn('Persistência offline: múltiplas abas abertas');
+  } else if (err.code === 'unimplemented') {
+   console.warn('Persistência offline não suportada neste navegador');
+  }
+ }
+
  // Expõe para o jogo.js (script clássico) poder sincronizar a carteira
  window.firebaseDb = db;
  window.firebaseDB = DB;
