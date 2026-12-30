@@ -116,7 +116,21 @@ const firebaseConfig={
 try{
  const base='https://www.gstatic.com/firebasejs/11.10.0/';
  const [{initializeApp},F]=await Promise.all([import(base+'firebase-app.js'),import(base+'firebase-auth.js')]);
- const auth=F.getAuth(initializeApp(firebaseConfig));
+ const app=initializeApp(firebaseConfig);
+ const auth=F.getAuth(app);
+ const DB=await import(base+'firebase-firestore.js');
+ const db=DB.getFirestore(app);
+ let preparando=false;
+ async function preparar(u){
+  const perfil=DB.doc(db,'usuarios',u.uid);
+  const carteira=DB.doc(db,'carteiras',u.uid);
+  await DB.runTransaction(db,async tx=>{
+   const p=await tx.get(perfil);
+   const c=await tx.get(carteira);
+   if(!p.exists())tx.set(perfil,{nome:(u.displayName||'').slice(0,100),email:u.email,dataCadastro:DB.serverTimestamp()});
+   if(!c.exists())tx.set(carteira,{saldoConfirmado:0,saldoReservado:0,ultimaAtualizacao:DB.serverTimestamp()});
+  });
+ }
  await F.setPersistence(auth,F.browserLocalPersistence);
  let registering=false,loaded='',busy=false;
  const mode=v=>{
@@ -128,9 +142,19 @@ try{
   $('pass').minLength=v?8:1;$('pass').placeholder=v?'No mínimo 8 caracteres':'';
   $('pass').value='';info('');
  };
- function show(u){
+ async function show(u){
   if(loaded&&(!u?.emailVerified||loaded!==u.uid)){main.hidden=true;location.reload();return}
   if(!u?.emailVerified||loaded)return;
+  if(preparando)return;
+  preparando=true;lock(true);info('Conferindo cadastro…');
+  try{
+   await preparar(u);
+   if(auth.currentUser?.uid!==u.uid){location.reload();return}
+  }catch(e){
+   console.warn('Cadastro Firestore',e.code);
+   info(e.code==='permission-denied'?'Acesso negado. Confira as regras do Firestore e entre novamente.':'Não foi possível consultar a carteira. Confira a conexão e entre novamente.');
+   lock(false);return;
+  }finally{preparando=false}
   loaded=u.uid;
   window.usuarioAtual=Object.freeze({uid:u.uid,nome:u.displayName||u.email,email:u.email});
   $('who').textContent=window.usuarioAtual.nome;
@@ -151,7 +175,7 @@ try{
  };
  $('logout').onclick=async()=>{try{await F.signOut(auth);location.reload()}catch{$('who').textContent='Falha ao sair. Tente novamente.'}};
  $('access').onsubmit=async e=>{
-  e.preventDefault();if(busy||loaded)return;
+  e.preventDefault();if(busy||loaded||preparando)return;
   const email=$('mail').value.trim(),pw=$('pass').value,name=$('person').value.trim();
   if(registering&&name.length<2){info('Preencha seu nome.');return}
   busy=true;lock(true);info('Aguarde…');
@@ -163,7 +187,7 @@ try{
     try{await F.sendEmailVerification(user);info('Abra o link de confirmação no seu e-mail. Depois volte aqui e entre.')}
     catch{info('E-mail ainda não confirmado. Confira a caixa de entrada e o spam. Tente entrar novamente mais tarde.')}
     finally{await F.signOut(auth)}
-   }else show(user);
+   }else await show(user);
   }catch(err){
    info(({'auth/too-many-requests':'Muitas tentativas. Aguarde antes de tentar novamente.','auth/weak-password':'Use uma senha mais forte.','auth/network-request-failed':'Confira a conexão.','auth/api-key-not-valid.-please-pass-a-valid-api-key.':'Confira a apiKey do Firebase.'})[err.code]||'Confira o e-mail e a senha. Se já tem cadastro, use Entrar.');
   }finally{busy=false;$('pass').value='';lock(false)}
