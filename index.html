@@ -11,7 +11,7 @@
   <link rel="stylesheet" href="copa.css">
 </head>
 <body>
-  <main class="copa">
+  <main class="copa" hidden>
     <div class="copa-wrap">
       <header class="copa-top">
         <div class="copa-brand">
@@ -72,6 +72,104 @@
   <audio id="sfx-spin" src="sons/spin.mp3" preload="none"></audio>
   <audio id="sfx-win" src="sons/win.mp3" preload="none"></audio>
   <audio id="sfx-lose" src="sons/lose.mp3" preload="none"></audio>
-  <script src="jogo.js"></script>
+<style>
+#gate{min-height:100dvh;display:grid;place-items:center;padding:22px;background:radial-gradient(ellipse at top,#17432e,#07140c 65%);font:16px system-ui;color:#f4f4e8}
+#gate form{box-sizing:border-box;width:min(100%,390px);padding:26px;background:#10251b;border:1px solid #35533f;border-radius:22px}
+#gate h1{font:700 27px system-ui;margin:12px 0 22px}
+#gate small{color:#edcd74;font-weight:bold;letter-spacing:.12em}
+#gate label{display:block;font-size:14px;font-weight:600}
+#gate input{box-sizing:border-box;background:#071810;border:1px solid #42624c;border-radius:11px;color:white;font:16px system-ui;display:block;width:100%;padding:14px;margin:6px 0 16px}
+#gate button,#account button{cursor:pointer;background:transparent;color:#edcd74;font:600 14px system-ui;border:none;padding:12px 4px}
+#gate button{width:100%}
+#gate button[type=submit]{background:#edcd74;color:#122719;border-radius:12px;font-size:17px;margin-bottom:10px}
+#gate button:disabled{opacity:.6}
+#gate p{font:14px/1.5 system-ui;color:#ffe097;margin:10px 0}
+#account{display:flex;align-items:center;justify-content:space-between;gap:10px;color:#ead898;padding:0 16px;background:#11291e;font:15px system-ui;overflow-wrap:anywhere}
+[hidden]{display:none!important}
+</style>
+<div id="gate">
+<form id="access">
+<small>COPA BRASILEIRÃO</small>
+<h1 id="heading">Entrar na conta</h1>
+<label id="nameRow" hidden>Nome<input id="person" autocomplete="name" maxlength="60"></label>
+<label>E-mail<input id="mail" type="email" autocomplete="username" required></label>
+<label>Senha<input id="pass" type="password" autocomplete="current-password" required></label>
+<p id="feedback" role="status">Conectando…</p>
+<button id="submitLogin" type="submit" disabled>Entrar</button>
+<button id="change" type="button" disabled>Criar minha conta</button>
+<button id="forgot" type="button" disabled>Esqueci minha senha</button>
+<noscript>Ative o JavaScript para entrar.</noscript>
+</form>
+</div>
+<div id="account" hidden><span id="who"></span><button id="logout" type="button">Sair</button></div>
+<script type="module">
+const $=id=>document.getElementById(id);
+const main=document.querySelector('main.copa');
+const info=s=>$('feedback').textContent=s;
+const lock=v=>$('access').querySelectorAll('button').forEach(b=>b.disabled=v);
+const firebaseConfig={
+ apiKey:'AIzaSyDv90W6OcdlnZYxOjIhizWvhMuEpIDbQyU',
+ authDomain:'copa-brasileirao.firebaseapp.com',
+ projectId:'copa-brasileirao',
+ appId:'1:87352349918:web:fef6d847dd93ff4de35e4f'
+};
+try{
+ const base='https://www.gstatic.com/firebasejs/11.10.0/';
+ const [{initializeApp},F]=await Promise.all([import(base+'firebase-app.js'),import(base+'firebase-auth.js')]);
+ const auth=F.getAuth(initializeApp(firebaseConfig));
+ await F.setPersistence(auth,F.browserLocalPersistence);
+ let registering=false,loaded='',busy=false;
+ const mode=v=>{
+  registering=v;$('nameRow').hidden=!v;$('person').required=v;
+  $('heading').textContent=v?'Criar conta':'Entrar na conta';
+  $('submitLogin').textContent=v?'Cadastrar':'Entrar';
+  $('change').textContent=v?'Já tenho conta':'Criar minha conta';
+  $('forgot').hidden=v;$('pass').autocomplete=v?'new-password':'current-password';
+  $('pass').minLength=v?8:1;$('pass').placeholder=v?'No mínimo 8 caracteres':'';
+  $('pass').value='';info('');
+ };
+ function show(u){
+  if(loaded&&(!u?.emailVerified||loaded!==u.uid)){main.hidden=true;location.reload();return}
+  if(!u?.emailVerified||loaded)return;
+  loaded=u.uid;
+  window.usuarioAtual=Object.freeze({uid:u.uid,nome:u.displayName||u.email,email:u.email});
+  $('who').textContent=window.usuarioAtual.nome;
+  $('account').hidden=false;$('gate').hidden=true;main.hidden=false;
+  const js=document.createElement('script');js.src='./jogo.js';
+  js.onerror=()=>{main.hidden=true;$('gate').hidden=false;lock(true);info('Não foi possível carregar jogo.js. Atualize a página.')};
+  document.body.appendChild(js);
+ }
+ await auth.authStateReady();info('');lock(false);
+ F.onAuthStateChanged(auth,u=>{if(!busy)show(u)});
+ $('change').onclick=()=>mode(!registering);
+ $('forgot').onclick=async()=>{
+  if(!$('mail').reportValidity())return;
+  lock(true);
+  try{await F.sendPasswordResetEmail(auth,$('mail').value.trim());info('Se houver uma conta, confira o e-mail de recuperação.')}
+  catch{info('Não foi possível solicitar a recuperação. Tente mais tarde.')}
+  finally{lock(false)}
+ };
+ $('logout').onclick=async()=>{try{await F.signOut(auth);location.reload()}catch{$('who').textContent='Falha ao sair. Tente novamente.'}};
+ $('access').onsubmit=async e=>{
+  e.preventDefault();if(busy||loaded)return;
+  const email=$('mail').value.trim(),pw=$('pass').value,name=$('person').value.trim();
+  if(registering&&name.length<2){info('Preencha seu nome.');return}
+  busy=true;lock(true);info('Aguarde…');
+  try{
+   const {user}=await (registering?F.createUserWithEmailAndPassword:F.signInWithEmailAndPassword)(auth,email,pw);
+   if(registering)await F.updateProfile(user,{displayName:name});
+   if(!user.emailVerified){
+    mode(false);
+    try{await F.sendEmailVerification(user);info('Abra o link de confirmação no seu e-mail. Depois volte aqui e entre.')}
+    catch{info('E-mail ainda não confirmado. Confira a caixa de entrada e o spam. Tente entrar novamente mais tarde.')}
+    finally{await F.signOut(auth)}
+   }else show(user);
+  }catch(err){
+   info(({'auth/too-many-requests':'Muitas tentativas. Aguarde antes de tentar novamente.','auth/weak-password':'Use uma senha mais forte.','auth/network-request-failed':'Confira a conexão.','auth/api-key-not-valid.-please-pass-a-valid-api-key.':'Confira a apiKey do Firebase.'})[err.code]||'Confira o e-mail e a senha. Se já tem cadastro, use Entrar.');
+  }finally{busy=false;$('pass').value='';lock(false)}
+ };
+}catch{info('Não foi possível iniciar o login. Confira a conexão e as permissões de armazenamento do navegador.')}
+</script>
+
 </body>
 </html>
