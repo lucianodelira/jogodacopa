@@ -29,22 +29,20 @@
   ].map(([id, name, short, cell, body, band]) => ({ id, name, short, cell, body, band }));
 
   const byId = Object.fromEntries(TEAMS.map((team) => [team.id, team]));
-
   function migrateWallet() {
     if (localStorage.getItem("walletV2") === "1") return;
     localStorage.setItem("prize", "0");
     localStorage.setItem("walletV2", "1");
   }
-  migrateWallet();
 
+  migrateWallet();
   let credits = readNum("credits");
   let gains = readNum("prize");
   let bets = {};
   let history = readHistory();
+
   let stakeCredits = 0;
   let stakeGains = 0;
-  let placing = false;
-
   try {
     const saved = JSON.parse(localStorage.getItem("openBets") || "{}");
     const split = JSON.parse(localStorage.getItem("stakeSplit") || "{}");
@@ -66,7 +64,6 @@
     stakeCredits = 0;
     stakeGains = 0;
   }
-
   let spinning = false;
   let spotlight = 0;
   let holding = false;
@@ -77,21 +74,20 @@
   let pollTimer = 0;
   let toastTimer = 0;
 
-  // === Firebase ===
+  // === Firebase wallet sync ===
   let syncing = false;
   let unsubscribeWallet = null;
   let walletUpdateTimeout = 0;
   let firebaseReady = false;
-  let saqueEmAndamento = false;
 
   function scheduleWalletUpdate() {
-    if (!firebaseReady || saqueEmAndamento) return;
+    if (!firebaseReady) return;
     clearTimeout(walletUpdateTimeout);
     walletUpdateTimeout = setTimeout(updateWalletInFirebase, 400);
   }
 
   async function updateWalletInFirebase() {
-    if (!firebaseReady || saqueEmAndamento || !window.usuarioAtual || !window.firebaseDb || !window.firebaseDB || syncing) return;
+    if (!firebaseReady || !window.usuarioAtual || !window.firebaseDb || !window.firebaseDB || syncing) return;
     const uid = window.usuarioAtual.uid;
     const DB = window.firebaseDB;
     const db = window.firebaseDb;
@@ -105,12 +101,16 @@
       });
     } catch (e) {
       try {
-        await DB.setDoc(ref, {
-          saldoConfirmado: gains,
-          credits: credits,
-          saldoReservado: 0,
-          ultimaAtualizacao: DB.serverTimestamp(),
-        }, { merge: true });
+        await DB.setDoc(
+          ref,
+          {
+            saldoConfirmado: gains,
+            credits: credits,
+            saldoReservado: 0,
+            ultimaAtualizacao: DB.serverTimestamp(),
+          },
+          { merge: true }
+        );
       } catch (err) {
         console.warn("Falha ao sincronizar carteira", err);
       }
@@ -147,7 +147,7 @@
 
       if (unsubscribeWallet) unsubscribeWallet();
       unsubscribeWallet = DB.onSnapshot(ref, (doc) => {
-        if (syncing || saqueEmAndamento || !doc.exists()) return;
+        if (syncing || !doc.exists()) return;
         const data = doc.data();
         const newGains = Math.floor(Number(data.saldoConfirmado) || 0);
         const newCredits = data.credits !== undefined ? Math.floor(Number(data.credits) || 0) : credits;
@@ -195,20 +195,6 @@
     }
   }
 
-  function lerHistoricoFinanceiro() {
-    try {
-      return JSON.parse(localStorage.getItem("historicoFinanceiro") || "[]").slice(0, 5);
-    } catch {
-      return [];
-    }
-  }
-
-  function gravarHistoricoFinanceiro(item) {
-    const lista = lerHistoricoFinanceiro();
-    lista.unshift(item);
-    localStorage.setItem("historicoFinanceiro", JSON.stringify(lista.slice(0, 5)));
-  }
-
   function save() {
     localStorage.setItem("credits", String(credits));
     localStorage.setItem("prize", String(gains));
@@ -243,7 +229,9 @@
     toast.hidden = false;
     $("live").textContent = text;
     clearTimeout(toastTimer);
-    toastTimer = setTimeout(() => { toast.hidden = true; }, 2600);
+    toastTimer = setTimeout(() => {
+      toast.hidden = true;
+    }, 2600);
   }
 
   function blip(id) {
@@ -288,16 +276,18 @@
     $("machine").classList.toggle("is-win", winFlash);
     picker.innerHTML = TEAMS.map((team) => {
       const stake = bets[team.id] || 0;
-      return `<button type="button" class="club${stake ? " is-on" : ""}" data-bet="${team.id}" ${spinning || placing ? "disabled" : ""} aria-label="Apostar 1 crédito em ${team.name}">
+      return `<button type="button" class="club${stake ? " is-on" : ""}" data-bet="${team.id}" ${spinning ? "disabled" : ""} aria-label="Apostar 1 crédito em ${team.name}">
         ${crest(team)}<span class="club-name">${team.name}</span>${stake ? `<span class="club-stake">${stake}</span>` : ""}
       </button>`;
     }).join("");
     const rows = Object.entries(bets);
     slip.innerHTML = rows.length
-      ? `<ul class="slip-list">${rows.map(([id, stake]) => {
-          const team = byId[id];
-          return `<li class="slip-row">${crest(team)}<b>${team.name}</b><em>${stake}</em><button class="minus" type="button" data-remove="${id}" aria-label="Tirar 1 crédito de ${team.name}">−</button></li>`;
-        }).join("")}</ul><div class="slip-foot"><span>Em jogo: ${money(wager())}</span><button class="btn-text" type="button" id="clear">Limpar</button></div>`
+      ? `<ul class="slip-list">${rows
+          .map(([id, stake]) => {
+            const team = byId[id];
+            return `<li class="slip-row">${crest(team)}<b>${team.name}</b><em>${stake}</em><button class="minus" type="button" data-remove="${id}" aria-label="Tirar 1 crédito de ${team.name}">−</button></li>`;
+          })
+          .join("")}</ul><div class="slip-foot"><span>Em jogo: ${money(wager())}</span><button class="btn-text" type="button" id="clear">Limpar</button></div>`
       : "";
     const hist = $("history");
     $("history-empty").hidden = history.length > 0;
@@ -306,37 +296,25 @@
   }
 
   function place(id) {
-    if (spinning || placing) return;
-    placing = true;
+    if (spinning) return;
     const current = bets[id] || 0;
-    if (!current && Object.keys(bets).length >= MAX_TEAMS) {
-      placing = false;
-      return notify("No máximo 5 clubes por rodada.", true);
-    }
-    if (current >= MAX_STAKE) {
-      placing = false;
-      return notify("Máximo de 5 neste clube.", true);
-    }
+    if (!current && Object.keys(bets).length >= MAX_TEAMS) return notify("No máximo 5 clubes por rodada.", true);
+    if (current >= MAX_STAKE) return notify("Máximo de 5 neste clube.", true);
     if (credits >= 1) {
       credits -= 1;
       stakeCredits += 1;
     } else if (gains >= 1) {
       gains -= 1;
       stakeGains += 1;
-    } else {
-      placing = false;
-      return notify("Sem saldo. Recarregue via PIX.", true);
-    }
+    } else return notify("Sem saldo. Recarregue via PIX.", true);
     bets[id] = current + 1;
     blip("sfx-click");
     render();
     scheduleIdle();
-    placing = false;
   }
 
   function remove(id) {
-    if (spinning || placing || !bets[id]) return;
-    placing = true;
+    if (spinning || !bets[id]) return;
     bets[id] -= 1;
     if (!bets[id]) delete bets[id];
     if (stakeGains > 0) {
@@ -349,11 +327,10 @@
     blip("sfx-click");
     render();
     scheduleIdle();
-    placing = false;
   }
 
   function clearBets() {
-    if (spinning || placing) return;
+    if (spinning) return;
     credits += stakeCredits;
     gains += stakeGains;
     stakeCredits = 0;
@@ -449,12 +426,6 @@
     localStorage.setItem("creditedPix", JSON.stringify(done.slice(-40)));
     localStorage.removeItem("pixPayment");
     credits += PRICE;
-    gravarHistoricoFinanceiro({
-      tipo: "recarga",
-      valor: PRICE,
-      data: new Date().toLocaleString("pt-BR"),
-      status: "confirmada"
-    });
     notify(`PIX confirmado. +${PRICE} créditos.`);
     render();
   }
@@ -474,7 +445,9 @@
           openPay(null, data.statusDetail || data.status);
           return;
         }
-      } catch {}
+      } catch {
+        /* tenta de novo */
+      }
       pollTimer = setTimeout(tick, 5000);
     };
     pollTimer = setTimeout(tick, 3500);
@@ -501,13 +474,16 @@
       ${body}
     </div>`;
     $("close").onclick = closeOverlay;
-    overlay.onclick = (event) => { if (event.target === overlay) closeOverlay(); };
+    overlay.onclick = (event) => {
+      if (event.target === overlay) closeOverlay();
+    };
     const copy = $("copy");
     if (copy) {
       copy.onclick = async () => {
         const code = $("pix-code").textContent;
-        try { await navigator.clipboard.writeText(code); }
-        catch {
+        try {
+          await navigator.clipboard.writeText(code);
+        } catch {
           const area = document.createElement("textarea");
           area.value = code;
           document.body.appendChild(area);
@@ -532,7 +508,9 @@
           watch(saved);
           return;
         }
-      } catch { localStorage.removeItem("pixPayment"); }
+      } catch {
+        localStorage.removeItem("pixPayment");
+      }
     } else localStorage.removeItem("pixPayment");
     try {
       const data = await pix("action=createPayment");
@@ -552,6 +530,7 @@
   }
 
   const SAQUES = "https://script.google.com/macros/s/AKfycbzxtINasLWLedUTN0f6F2mFMJRNI78bLTlEQyH9MKD_5tEYa-l1UP9yjdtDLIEMjcZzlg/exec";
+
   const sorteioId = n => Array.from(crypto.getRandomValues(new Uint8Array(n)), b => b.toString(16).padStart(2, "0")).join("");
 
   function sessaoSaque() {
@@ -575,16 +554,6 @@
     return "EMAIL";
   }
 
-  function htmlHistorico() {
-    const lista = lerHistoricoFinanceiro();
-    if (!lista.length) return '<p style="color:#91a49a;font-size:13px;margin:8px 0">Nenhuma movimentação recente.</p>';
-    return '<div style="margin-top:14px;font-size:13px">' +
-      lista.map(h => `<div style="display:flex;justify-content:space-between;padding:6px 0;border-bottom:1px solid #31473a">
-        <span>${h.tipo === "saque" ? "Saque" : "Recarga"} • ${h.data}</span>
-        <b style="color:${h.tipo === "saque" ? "#efd17e" : "#3dd68c"}">${h.tipo === "saque" ? "-" : "+"} R$ ${h.valor}</b>
-      </div>`).join("") + "</div>";
-  }
-
   async function abrirSaque() {
     if (spinning || !overlay.hidden) return;
 
@@ -604,9 +573,11 @@
     #sv4 input::placeholder{color:#91a49a}
     #sv4 input[readonly]{color:#efcf79;font-weight:700}
     #sv4 :focus-visible{outline:2px solid #edcd74;outline-offset:2px}
-    #sv4 .btn-gold{width:100%;margin-top:12px;min-height:46px;background:#e8c568;color:#142018}
+    #sv4 .btn-gold{width:100%;margin-top:12px;min-height:46px}
+    #sv4 .btn-gold{background:#e8c568;color:#142018}
     #sv4 .btn-gold:disabled{opacity:.58;cursor:not-allowed}
     </style>
+
     <div id="sv4" class="modal" role="dialog" aria-modal="true" aria-labelledby="svTitulo">
       <div class="sv-head">
         <h2 id="svTitulo">Solicitar saque</h2>
@@ -622,10 +593,14 @@
         <p id="svMsg" role="status" style="color:#efd17e">Consultando Firebase…</p>
         <button type="submit" class="btn-gold" id="svEnviar" disabled>Solicitar saque</button>
       </form>
-      <div id="svHist">${htmlHistorico()}</div>
     </div>`;
 
-    const pix = $("svPix"), cpf = $("svCpf"), msg = $("svMsg"), btn = $("svEnviar"), valorInput = $("svValor");
+    const pix = $("svPix"),
+          cpf = $("svCpf"),
+          msg = $("svMsg"),
+          btn = $("svEnviar"),
+          valorInput = $("svValor");
+
     let sessao, uid = "", busy = false, pronto = false, saiu = false, ctl;
 
     function fechar() {
@@ -637,32 +612,43 @@
       closeOverlay();
       $("sacar").focus();
     }
+
     const esc = e => { if (e.key === "Escape") fechar(); };
+
     document.addEventListener("keydown", esc);
     $("svFechar").onclick = fechar;
     overlay.onclick = e => { if (e.target === overlay) fechar(); };
 
     cpf.oninput = () => {
       uid = "";
-      cpf.value = cpf.value.replace(/\D/g, "").slice(0, 11)
+      cpf.value = cpf.value
+        .replace(/\D/g, "")
+        .slice(0, 11)
         .replace(/^(\d{3})(\d)/, "$1.$2")
         .replace(/^(\d{3}\.\d{3})(\d)/, "$1.$2")
         .replace(/(\.\d{3})(\d)/, "$1-$2");
     };
+
     pix.oninput = () => uid = "";
 
-    function bloquear() { btn.disabled = busy || !pronto || total < MIN_WITHDRAW; }
+    function bloquear() {
+      btn.disabled = busy || !pronto || total < MIN_WITHDRAW;
+    }
 
     try {
-      if (!window.usuarioAtual || !window.firebaseDb || !window.firebaseDB) throw new Error("Firebase não disponível");
+      if (!window.usuarioAtual || !window.firebaseDb || !window.firebaseDB) {
+        throw new Error("Firebase não disponível");
+      }
       const DB = window.firebaseDB;
       const db = window.firebaseDb;
       const snap = await DB.getDoc(DB.doc(db, "carteiras", window.usuarioAtual.uid));
       if (!snap.exists()) throw new Error("Carteira não encontrada");
+
       valorGanhos = Math.floor(Number(snap.data().saldoConfirmado) || 0);
       total = valorGanhos;
       valorInput.value = fmt(valorGanhos);
       pronto = true;
+
       msg.textContent = valorGanhos < MIN_WITHDRAW
         ? `Saque mínimo de R$ ${MIN_WITHDRAW}.`
         : "Valor confirmado no Firebase. Preencha os dados para solicitar.";
@@ -671,6 +657,7 @@
       msg.textContent = "Não foi possível ler o saldo no Firebase.";
       valorInput.value = "—";
     }
+
     bloquear();
 
     async function chamar(dados) {
@@ -680,6 +667,7 @@
       bloquear();
       pix.disabled = cpf.disabled = envio;
       msg.textContent = envio ? "Registrando pedido…" : "Processando…";
+
       ctl = new AbortController();
       const tempo = setTimeout(() => ctl.abort(), 20000);
 
@@ -693,15 +681,17 @@
           body: JSON.stringify({ ...dados, sessao }),
           signal: ctl.signal
         });
+
         if (!r.ok) throw Error("HTTP " + r.status);
         const d = await r.json();
         if (saiu) return;
+
         if (!d.ok) {
           msg.textContent = (d.erro || "Falha no servidor") + " | " + JSON.stringify(d);
           return;
         }
+
         if (envio) {
-          saqueEmAndamento = true;
           try {
             const DB = window.firebaseDB;
             const db = window.firebaseDb;
@@ -710,24 +700,14 @@
               ultimaAtualizacao: DB.serverTimestamp()
             });
             gains = 0;
-            localStorage.setItem("prize", "0");
+            save();
             render();
-            gravarHistoricoFinanceiro({
-              tipo: "saque",
-              valor: dados.valor,
-              data: new Date().toLocaleString("pt-BR"),
-              status: "solicitado"
-            });
-            const histDiv = $("svHist");
-            if (histDiv) histDiv.innerHTML = htmlHistorico();
           } catch (err) {
             console.warn("Não foi possível zerar o saldo no Firebase", err);
-          } finally {
-            setTimeout(() => { saqueEmAndamento = false; }, 3000);
           }
           pix.value = cpf.value = "";
           uid = "";
-          msg.textContent = "Pedido registrado. Os ganhos foram debitados. Aguarde a análise.";
+          msg.textContent = "Pedido registrado na planilha. Os ganhos foram debitados. Aguarde a análise.";
           pronto = false;
           bloquear();
         }
@@ -745,17 +725,38 @@
     $("svForm").onsubmit = e => {
       e.preventDefault();
       if (btn.disabled || busy || !pronto || total < MIN_WITHDRAW) return;
+
       const doc = cpf.value.replace(/\D/g, "");
-      if (doc.length !== 11) { msg.textContent = "Preencha o CPF com 11 dígitos."; return; }
+      if (doc.length !== 11) {
+        msg.textContent = "Preencha o CPF com 11 dígitos.";
+        return;
+      }
+
       const chave = pix.value.trim();
-      if (!chave) { msg.textContent = "Informe a chave Pix."; return; }
-      if (!uid) uid = window.usuarioAtual ? window.usuarioAtual.uid : "u" + sorteioId(16);
+      if (!chave) {
+        msg.textContent = "Informe a chave Pix.";
+        return;
+      }
+
+      if (!uid) uid = "u" + sorteioId(16);
+
       const tipo = detectarTipoPix(chave);
-      chamar({ acao: "registrarFirebase", cpf: doc, chave, tipo, valor: valorGanhos, uid });
+
+      chamar({
+        acao: "registrarFirebase",
+        cpf: doc,
+        chave: chave,
+        tipo: tipo,
+        valor: valorGanhos,
+        uid
+      });
     };
 
-    try { sessao = sessaoSaque(); }
-    catch { msg.textContent = "O navegador bloqueou o armazenamento da sessão."; }
+    try {
+      sessao = sessaoSaque();
+    } catch {
+      msg.textContent = "O navegador bloqueou o armazenamento da sessão.";
+    }
   }
 
   document.body.addEventListener("click", (event) => {
@@ -769,9 +770,12 @@
   $("play").onclick = () => play();
   $("recarga").onclick = () => startPay(false);
   $("sacar").textContent = "Solicitar saque via Pix";
+
   const regra = document.querySelector(".rules li:last-child span");
   if (regra) regra.textContent = "Os pontos do jogo não comprovam saldo financeiro. Solicitações ficam sujeitas à conferência.";
+
   $("sacar").onclick = () => { abrirSaque(); };
+
   $("sound").onclick = () => {
     soundOn = !soundOn;
     localStorage.setItem("copaSound", soundOn ? "on" : "off");
@@ -782,4 +786,5 @@
   render();
   scheduleIdle();
   loadWalletFromFirebase();
+
 })();
