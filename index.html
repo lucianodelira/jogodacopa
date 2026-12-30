@@ -120,6 +120,11 @@ try{
  const auth=F.getAuth(app);
  const DB=await import(base+'firebase-firestore.js');
  const db=DB.getFirestore(app);
+
+ // Expõe para o jogo.js (script clássico) poder sincronizar a carteira
+ window.firebaseDb = db;
+ window.firebaseDB = DB;
+
  let preparando=false;
  async function preparar(u){
   const perfil=DB.doc(db,'usuarios',u.uid);
@@ -128,7 +133,7 @@ try{
    const p=await tx.get(perfil);
    const c=await tx.get(carteira);
    if(!p.exists())tx.set(perfil,{nome:(u.displayName||'').slice(0,100),email:u.email,dataCadastro:DB.serverTimestamp()});
-   if(!c.exists())tx.set(carteira,{saldoConfirmado:0,saldoReservado:0,ultimaAtualizacao:DB.serverTimestamp()});
+   if(!c.exists())tx.set(carteira,{saldoConfirmado:0,credits:0,saldoReservado:0,ultimaAtualizacao:DB.serverTimestamp()});
   });
  }
  await F.setPersistence(auth,F.browserLocalPersistence);

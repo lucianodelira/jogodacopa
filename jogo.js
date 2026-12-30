@@ -1,4 +1,3 @@
-
 (function () {
   const SCRIPT =
     "https://script.google.com/macros/s/AKfycbyy9FEdlcPqTaK6ph0IXuFLckFsbw-K8O6lfuPmWETNn46xqLgf3Tx-WrJYD2mTemOGxA/exec";
@@ -75,6 +74,111 @@
   let pollTimer = 0;
   let toastTimer = 0;
 
+  // === Firebase wallet sync ===
+  let syncing = false;
+  let unsubscribeWallet = null;
+  let walletUpdateTimeout = 0;
+
+  function scheduleWalletUpdate() {
+    clearTimeout(walletUpdateTimeout);
+    walletUpdateTimeout = setTimeout(updateWalletInFirebase, 400);
+  }
+
+  async function updateWalletInFirebase() {
+    if (!window.usuarioAtual || !window.firebaseDb || !window.firebaseDB || syncing) return;
+    const uid = window.usuarioAtual.uid;
+    const DB = window.firebaseDB;
+    const db = window.firebaseDb;
+    const ref = DB.doc(db, "carteiras", uid);
+    syncing = true;
+    try {
+      await DB.updateDoc(ref, {
+        saldoConfirmado: gains,
+        credits: credits,
+        ultimaAtualizacao: DB.serverTimestamp(),
+      });
+    } catch (e) {
+      try {
+        await DB.setDoc(
+          ref,
+          {
+            saldoConfirmado: gains,
+            credits: credits,
+            saldoReservado: 0,
+            ultimaAtualizacao: DB.serverTimestamp(),
+          },
+          { merge: true }
+        );
+      } catch (err) {
+        console.warn("Falha ao sincronizar carteira", err);
+      }
+    } finally {
+      syncing = false;
+    }
+  }
+
+  async function loadWalletFromFirebase() {
+    if (!window.usuarioAtual || !window.firebaseDb || !window.firebaseDB) return;
+    const uid = window.usuarioAtual.uid;
+    const DB = window.firebaseDB;
+    const db = window.firebaseDb;
+    const ref = DB.doc(db, "carteiras", uid);
+
+    try {
+      const snap = await DB.getDoc(ref);
+      if (snap.exists()) {
+        const data = snap.data();
+        const remoteGains = Math.floor(Number(data.saldoConfirmado) || 0);
+        const remoteCredits = data.credits !== undefined ? Math.floor(Number(data.credits) || 0) : null;
+
+        // Migração: se Firestore estiver zerado e local tiver saldo, empurra o local
+        if (remoteGains === 0 && (remoteCredits === null || remoteCredits === 0) && (credits > 0 || gains > 0)) {
+          await DB.setDoc(
+            ref,
+            {
+              saldoConfirmado: gains,
+              credits: credits,
+              saldoReservado: 0,
+              ultimaAtualizacao: DB.serverTimestamp(),
+            },
+            { merge: true }
+          );
+        } else {
+          gains = remoteGains;
+          if (remoteCredits !== null) credits = remoteCredits;
+          save(); // persiste localmente o valor remoto
+          render();
+        }
+      } else {
+        // Cria o documento com o saldo local atual
+        await DB.setDoc(ref, {
+          saldoConfirmado: gains,
+          credits: credits,
+          saldoReservado: 0,
+          ultimaAtualizacao: DB.serverTimestamp(),
+        });
+      }
+
+      // Listener em tempo real
+      if (unsubscribeWallet) unsubscribeWallet();
+      unsubscribeWallet = DB.onSnapshot(ref, (doc) => {
+        if (syncing || !doc.exists()) return;
+        const data = doc.data();
+        const newGains = Math.floor(Number(data.saldoConfirmado) || 0);
+        const newCredits = data.credits !== undefined ? Math.floor(Number(data.credits) || 0) : credits;
+        if (newGains !== gains || newCredits !== credits) {
+          gains = newGains;
+          credits = newCredits;
+          save();
+          render();
+        }
+      });
+    } catch (e) {
+      console.warn("Erro ao carregar carteira do Firebase", e);
+    }
+  }
+  // === Fim Firebase ===
+
   const $ = (id) => document.getElementById(id);
   const wheel = $("wheel");
   const picker = $("picker");
@@ -110,6 +214,7 @@
     localStorage.setItem("lastWinners", JSON.stringify(history));
     localStorage.setItem("openBets", JSON.stringify(bets));
     localStorage.setItem("stakeSplit", JSON.stringify({ credits: stakeCredits, gains: stakeGains }));
+    scheduleWalletUpdate();
   }
 
   function crest(team) {
@@ -451,13 +556,15 @@
     return id;
   }
 
-  function abrirSaque(){
+  async function abrirSaque(){
     if(spinning||!overlay.hidden)return;
-    let total=0,ref=null;
-    const valorGanhos=gains;
-    const fmt=n=>Number(n).toLocaleString('pt-BR',{style:'currency',currency:'BRL'});
-    overlay.hidden=false;
-    overlay.innerHTML=`<style>
+
+    let valorGanhos = 0;
+    let total = 0;
+    const fmt = n => Number(n).toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' });
+
+    overlay.hidden = false;
+    overlay.innerHTML = `<style>
     #sv4{box-sizing:border-box;background:#102219;border:1px solid #31473a;color:#f1f3e9;border-radius:22px;width:min(540px,94vw);max-height:90vh;max-height:90dvh;overflow:auto;overscroll-behavior:contain;padding:clamp(16px,4vw,24px);text-align:left;scrollbar-color:#496854 #102219}
     #sv4 *{box-sizing:border-box}
     #sv4 h2{margin:0;text-transform:uppercase;letter-spacing:.04em}
@@ -489,11 +596,11 @@
         <input id="svPix" required placeholder="CPF, e-mail, celular ou chave aleatória" maxlength="77" spellcheck="false" autocomplete="off">
 
         <label for="svValor">Valor dos ganhos</label>
-        <input id="svValor" readonly aria-readonly="true">
+        <input id="svValor" readonly aria-readonly="true" value="Carregando…">
 
-        <p id="svMsg" role="status" style="color:#efd17e"></p>
+        <p id="svMsg" role="status" style="color:#efd17e">Consultando Firebase…</p>
 
-        <button type="submit" class="btn-gold" id="svEnviar">
+        <button type="submit" class="btn-gold" id="svEnviar" disabled>
           Solicitar saque
         </button>
 
@@ -501,182 +608,166 @@
 
     </div>`;
 
-    const pix=$('svPix'),
-          cpf=$('svCpf'),
-          msg=$('svMsg'),
-          btn=$('svEnviar');
+    const pix = $('svPix'),
+          cpf = $('svCpf'),
+          msg = $('svMsg'),
+          btn = $('svEnviar'),
+          valorInput = $('svValor');
 
-    $('svValor').value=fmt(valorGanhos);
-
-    let sessao,uid='',busy=false,pendente=false,pronto=false,saiu=false,ctl;
+    let sessao, uid = '', busy = false, pronto = false, saiu = false, ctl;
 
     function fechar(){
-      saiu=true;
+      saiu = true;
       ctl?.abort();
-      pix.value=cpf.value='';
-      document.removeEventListener('keydown',esc);
-      overlay.onclick=null;
+      pix.value = cpf.value = '';
+      document.removeEventListener('keydown', esc);
+      overlay.onclick = null;
       closeOverlay();
       $('sacar').focus();
     }
 
-    const esc=e=>{
-      if(e.key==='Escape')fechar();
+    const esc = e => {
+      if (e.key === 'Escape') fechar();
     };
 
-    document.addEventListener('keydown',esc);
-
-    $('svFechar').onclick=fechar;
-
-    overlay.onclick=e=>{
-      if(e.target===overlay)fechar();
+    document.addEventListener('keydown', esc);
+    $('svFechar').onclick = fechar;
+    overlay.onclick = e => {
+      if (e.target === overlay) fechar();
     };
 
-    cpf.oninput=()=>{
-      uid='';
-      cpf.value=cpf.value
-        .replace(/\D/g,'')
-        .slice(0,11)
-        .replace(/^(\d{3})(\d)/,'$1.$2')
-        .replace(/^(\d{3}\.\d{3})(\d)/,'$1.$2')
-        .replace(/(\.\d{3})(\d)/,'$1-$2');
+    cpf.oninput = () => {
+      uid = '';
+      cpf.value = cpf.value
+        .replace(/\D/g, '')
+        .slice(0, 11)
+        .replace(/^(\d{3})(\d)/, '$1.$2')
+        .replace(/^(\d{3}\.\d{3})(\d)/, '$1.$2')
+        .replace(/(\.\d{3})(\d)/, '$1-$2');
     };
 
-    pix.oninput=()=>uid='';
+    pix.oninput = () => uid = '';
 
     function bloquear(){
-      btn.disabled=busy||!pronto||pendente||total<MIN_WITHDRAW||total!==valorGanhos;
+      btn.disabled = busy || !pronto || total < MIN_WITHDRAW;
     }
 
+    // Confirma o valor no Firebase
+    try {
+      if (!window.usuarioAtual || !window.firebaseDb || !window.firebaseDB) {
+        throw new Error('Firebase não disponível');
+      }
+      const DB = window.firebaseDB;
+      const db = window.firebaseDb;
+      const snap = await DB.getDoc(DB.doc(db, 'carteiras', window.usuarioAtual.uid));
+      if (!snap.exists()) throw new Error('Carteira não encontrada');
+
+      valorGanhos = Math.floor(Number(snap.data().saldoConfirmado) || 0);
+      total = valorGanhos;
+      valorInput.value = fmt(valorGanhos);
+      pronto = true;
+
+      if (valorGanhos < MIN_WITHDRAW) {
+        msg.textContent = `Saque mínimo de R$ ${MIN_WITHDRAW}.`;
+      } else {
+        msg.textContent = 'Valor confirmado no Firebase. Preencha os dados para solicitar.';
+      }
+    } catch (e) {
+      console.warn(e);
+      msg.textContent = 'Não foi possível ler o saldo no Firebase.';
+      valorInput.value = '—';
+    }
+
+    bloquear();
+
     async function chamar(dados){
-      if(saiu||busy)return;
-
-      const envio=dados.acao==='registrar';
-
-      busy=true;
+      if (saiu || busy) return;
+      const envio = dados.acao === 'registrarFirebase';
+      busy = true;
       bloquear();
+      pix.disabled = cpf.disabled = envio;
+      msg.textContent = envio ? 'Registrando pedido…' : 'Processando…';
 
-      pix.disabled=cpf.disabled=envio;
+      ctl = new AbortController();
+      const tempo = setTimeout(() => ctl.abort(), 20000);
 
-      msg.textContent=envio
-        ?'Registrando pedido…'
-        :'Conferindo valor…';
-
-      ctl=new AbortController();
-      const tempo=setTimeout(()=>ctl.abort(),20000);
-
-      try{
-        const r=await fetch(SAQUES,{
-          method:'POST',
-          headers:{
-            'Content-Type':'text/plain;charset=utf-8'
-          },
-          credentials:'omit',
-          cache:'no-store',
-          referrerPolicy:'no-referrer',
-          body:JSON.stringify({...dados,sessao}),
-          signal:ctl.signal
+      try {
+        const r = await fetch(SAQUES, {
+          method: 'POST',
+          headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+          credentials: 'omit',
+          cache: 'no-store',
+          referrerPolicy: 'no-referrer',
+          body: JSON.stringify({ ...dados, sessao }),
+          signal: ctl.signal
         });
 
-        if(!r.ok)throw Error();
+        if (!r.ok) throw Error();
+        const d = await r.json();
+        if (saiu) return;
 
-        const d=await r.json();
+        if (!d.ok) {
+          msg.textContent = d.erro || 'Falha ao registrar o pedido.';
+          return;
+        }
 
-        if(saiu)return;
-
-        if(!d.ok||d.versao!==5||!Array.isArray(d.pedidos)){
-          if(envio&&d.erro&&!d.erro.includes('Falha')){
-            msg.textContent=d.erro;
-            return;
+        if (envio) {
+          try {
+            const DB = window.firebaseDB;
+            const db = window.firebaseDb;
+            await DB.updateDoc(DB.doc(db, 'carteiras', window.usuarioAtual.uid), {
+              saldoConfirmado: 0,
+              ultimaAtualizacao: DB.serverTimestamp()
+            });
+            gains = 0;
+            save();
+            render();
+          } catch (err) {
+            console.warn('Não foi possível zerar o saldo no Firebase', err);
           }
-          throw Error();
+          pix.value = cpf.value = '';
+          uid = '';
+          msg.textContent = 'Pedido registrado na planilha. Os ganhos foram debitados. Aguarde a análise.';
+          pronto = false;
+          bloquear();
         }
-
-        if(!Number.isSafeInteger(d.saldo)||d.saldo<0)throw Error();
-
-        total=d.saldo/100;
-        ref=d.ref;
-
-        pronto=true;
-
-        pendente=d.pedidos.some(
-          p=>!['recusado','pago'].includes(p.estado)
-        );
-
-        if(envio){
-          pix.value=cpf.value='';
-          uid='';
-        }
-
-        msg.textContent=d.aviso||(
-          pendente
-            ?'Você já tem um pedido em aberto.'
-            :total!==valorGanhos
-              ?'O valor dos ganhos ainda não foi confirmado.'
-              :total<MIN_WITHDRAW
-                ?'Saque mínimo de R$ 20.'
-                :''
-        );
-
-      }catch{
-
-        if(saiu)return;
-
-        pronto=false;
-
-        msg.textContent=envio
-          ?'Pedido sem confirmação. Feche e abra este menu antes de tentar novamente.'
-          :'Não foi possível confirmar o valor. Feche e abra este menu para tentar novamente.';
-
-      }finally{
+      } catch {
+        if (saiu) return;
+        msg.textContent = 'Erro de comunicação. Feche e abra o menu para tentar novamente.';
+      } finally {
         clearTimeout(tempo);
-        busy=false;
-        pix.disabled=cpf.disabled=false;
+        busy = false;
+        pix.disabled = cpf.disabled = false;
         bloquear();
       }
     }
 
-    $('svForm').onsubmit=e=>{
-
+    $('svForm').onsubmit = e => {
       e.preventDefault();
+      if (btn.disabled || busy || !pronto || total < MIN_WITHDRAW) return;
 
-      if(
-        btn.disabled||
-        busy||
-        !pronto||
-        pendente||
-        total<MIN_WITHDRAW||
-        total!==valorGanhos
-      )return;
-
-      const doc=cpf.value.replace(/\D/g,'');
-
-      if(doc.length!==11){
-        msg.textContent='Preencha o CPF com 11 dígitos.';
+      const doc = cpf.value.replace(/\D/g, '');
+      if (doc.length !== 11) {
+        msg.textContent = 'Preencha o CPF com 11 dígitos.';
         return;
       }
 
-      if(!uid)uid='u'+sorteioId(16);
+      if (!uid) uid = 'u' + sorteioId(16);
 
       chamar({
-        acao:'registrar',
-        ref,
-        cpf:doc,
-        chave:pix.value.trim(),
-        uid
+        acao: 'registrarFirebase',
+        cpf: doc,
+        chave: pix.value.trim(),
+        uid,
+        valor: valorGanhos
       });
     };
 
-    bloquear();
-
-    try{
-      sessao=sessaoSaque();
-    }catch{
-      msg.textContent='O navegador bloqueou o armazenamento da sessão.';
-      return;
+    try {
+      sessao = sessaoSaque();
+    } catch {
+      msg.textContent = 'O navegador bloqueou o armazenamento da sessão.';
     }
-
-    chamar({acao:'historico'});
   }
 
   document.body.addEventListener("click", (event) => {
@@ -708,5 +799,8 @@
   renderSound();
   render();
   scheduleIdle();
+
+  // Carrega e sincroniza a carteira do Firebase (após o render inicial)
+  loadWalletFromFirebase();
 
 })();
