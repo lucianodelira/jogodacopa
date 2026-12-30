@@ -30,14 +30,13 @@
 
   const byId = Object.fromEntries(TEAMS.map((team) => [team.id, team]));
 
-  // A seleção é um rascunho. Só Jogar movimenta a carteira.
   let credits = 0, gains = 0, bets = {}, history = readHistory();
   let wallet = null, ready = false, pending = false;
-  // Cada unidade usa primeiro um crédito, depois R$ 1 dos ganhos confirmados.
+
   function split(cost, balance, earnings) {
     const usedCredits = Math.min(cost, balance);
     const usedGains = cost - usedCredits;
-    return {usedCredits, usedGains, creditsLeft: balance-usedCredits, gainsLeft: earnings-usedGains};
+    return {usedCredits, usedGains, creditsLeft: balance - usedCredits, gainsLeft: earnings - usedGains};
   }
   const draft = () => split(wager(), credits, gains);
   const available = () => credits + gains - wager();
@@ -58,7 +57,6 @@
   let pollTimer = 0;
   let toastTimer = 0;
 
-
   async function connectWallet() {
     const uid = window.usuarioAtual?.uid, db = window.firebaseDb, DB = window.firebaseDB;
     if (active(wallet)) return;
@@ -74,7 +72,6 @@
     if (!uid || !db || !DB) return;
     const w = wallet = { uid, db, DB, ref: DB.doc(db, "carteiras", uid) };
     try {
-      // Reutiliza o SDK modular da página caso ela só exponha parte das funções.
       w.run = DB.runTransaction;
       if (!w.run) {
         const src = performance.getEntriesByType("resource").map(e => e.name)
@@ -101,7 +98,7 @@
               bets = {};
               notify("Saldo alterado. Escolha os clubes novamente.", true);
             }
-          } catch (err) { notify(err.message,true); }
+          } catch (err) { notify(err.message, true); }
         }
         if (ready || !snap.metadata.hasPendingWrites) showMovements(ready ? snap.data() : null);
         render();
@@ -125,7 +122,6 @@
   const slip = $("slip");
   const overlay = $("overlay");
 
-  // Extrato resumido por carteira, sem CPF nem chave Pix.
   const panel = document.createElement("details");
   panel.id = "copaExtrato";
   panel.innerHTML = `<style>
@@ -218,9 +214,7 @@
     toast.hidden = false;
     $("live").textContent = text;
     clearTimeout(toastTimer);
-    toastTimer = setTimeout(() => {
-      toast.hidden = true;
-    }, 2600);
+    toastTimer = setTimeout(() => { toast.hidden = true; }, 2600);
   }
 
   function blip(id) {
@@ -242,7 +236,6 @@
   }
 
   function render() {
-
     const enabled = ready && active(wallet);
     const selection = draft();
     $("credits").textContent = enabled && !pending ? String(selection.creditsLeft) : "…";
@@ -330,13 +323,11 @@
     const winner = crypto.getRandomValues(new Uint32Array(1))[0] % TEAMS.length;
     const team = TEAMS[winner], gain = (ticket[team.id] || 0) * MULT;
     try {
-      // Em caso de concorrência o Firestore repete a leitura com o mesmo bilhete e resultado.
       await w.run(w.db, async tx => {
         const snap = await tx.get(w.ref);
         if (!active(w) || !snap.exists()) throw Error("Conta indisponível.");
         const data = snap.data(), balance = amount(data.credits);
         const debit = split(cost, balance, amount(data.saldoConfirmado));
-        // Não aumente o gasto em ganhos se outra aba consumiu os créditos.
         if (debit.gainsLeft < 0 || debit.usedGains > authorized.usedGains)
           throw Error("Saldo alterado. Selecione novamente.");
         const patch = {credits:debit.creditsLeft, ultimaAtualizacao:w.DB.serverTimestamp()};
@@ -407,10 +398,11 @@
     return value.startsWith("data:") ? value : `data:image/png;base64,${value}`;
   }
 
+  // CORRIGIDO: fetch normal
   async function pix(query) {
     const response = await fetch(`${SCRIPT}?${query}`);
-    const data = await response.json();
-    return data;
+    if (!response.ok) throw new Error("HTTP " + response.status);
+    return response.json();
   }
 
   function closeOverlay() {
@@ -419,7 +411,6 @@
     clearTimeout(pollTimer);
   }
 
-
   async function grant(paymentId, w) {
     if (!active(w) || !paymentId) throw Error("Conta ou pagamento inválido.");
     await w.run(w.db, async tx => {
@@ -427,48 +418,53 @@
       if (!active(w) || !snap.exists()) throw Error("Carteira indisponível.");
       const data = snap.data(), ids = data.pixAplicados || [];
       if (ids.includes(paymentId)) return;
-      tx.update(w.ref, {credits:amount(amount(data.credits)+PRICE),
-        ultimasRecargas:[{id:paymentId, valor:PRICE, ms:Date.now()}, ...recent(data.ultimasRecargas)].slice(0,5),
-        pixAplicados:[...ids,paymentId], ultimaAtualizacao:w.DB.serverTimestamp()});
+      tx.update(w.ref, {
+        credits: amount(amount(data.credits) + PRICE),
+        ultimasRecargas: [{id: paymentId, valor: PRICE, ms: Date.now()}, ...recent(data.ultimasRecargas)].slice(0,5),
+        pixAplicados: [...ids, paymentId],
+        ultimaAtualizacao: w.DB.serverTimestamp()
+      });
     });
     localStorage.removeItem("pixPayment");
     notify("PIX confirmado.");
   }
+
   async function watch(payment) {
     const w = wallet;
     clearTimeout(pollTimer);
     const tick = async () => {
       if (!active(w)) return;
       try {
+        // CORRIGIDO: chamada normal
         const data = await pix(`action=getPaymentStatus&paymentId=${encodeURIComponent(payment.paymentId)}`);
         const status = String(data.status || "").toLowerCase();
         if (data.success && (status === "approved" || status === "paid")) {
           await grant(payment.paymentId, w);
-          openPay(payment, "approved");
+          openPay(null, null, true); // sinaliza aprovado
           return;
         }
         if (data.success && status && status !== "pending" && status !== "in_process") {
           openPay(null, data.statusDetail || data.status);
           return;
         }
-      } catch {
-        /* tenta de novo */
+      } catch (err) {
+        console.warn("Erro no polling:", err);
       }
       pollTimer = setTimeout(tick, 5000);
     };
     pollTimer = setTimeout(tick, 3500);
   }
 
-  function openPay(payment, error) {
+  function openPay(payment, error, approved = false) {
     overlay.hidden = false;
-    const body = !payment
-      ? `<p class="muted" style="margin-top:12px">${error || "Gerando PIX…"}</p>${error ? "" : '<div class="spinner"></div>'}`
-      : payment === "loading"
-        ? `<div class="spinner"></div>`
-        : error
-          ? `<p class="muted" style="margin-top:12px">${error}</p><div class="actions"><button class="btn-gold" type="button" id="retry">Tentar de novo</button></div>`
-          : payment.phase === "approved"
-            ? `<p class="muted" style="margin-top:12px">Pagamento confirmado. Os créditos já estão na banca.</p>`
+    const body = approved
+      ? `<p class="muted" style="margin-top:12px">Pagamento confirmado. Os créditos já estão na banca.</p>`
+      : !payment
+        ? `<p class="muted" style="margin-top:12px">${error || "Gerando PIX…"}</p>${error ? "" : '<div class="spinner"></div>'}`
+        : payment === "loading"
+          ? `<div class="spinner"></div>`
+          : error
+            ? `<p class="muted" style="margin-top:12px">${error}</p><div class="actions"><button class="btn-gold" type="button" id="retry">Tentar de novo</button></div>`
             : `<p class="muted" style="margin-top:12px">Pague o QR ou copie o código. Os créditos entram sozinhos quando o PIX compensar. Vale por 15 minutos.</p>
                <img class="qr" alt="QR Code do PIX" src="${qrSrc(payment.qrCodeBase64)}">
                <div class="pix-code" id="pix-code">${payment.qrCodePix}</div>
@@ -523,9 +519,10 @@
     } else localStorage.removeItem("pixPayment");
     try {
       const data = await pix("action=createPayment");
-      if (!data.success || !data.paymentId || !data.qrCodeBase64) throw new Error(data.message || "Não foi possível gerar o PIX.");
+      if (!data.success || !data.paymentId || !data.qrCodeBase64) throw new Error(data.message || data.error || "Não foi possível gerar o PIX.");
       const saved = {
-        owner, paymentId: String(data.paymentId),
+        owner,
+        paymentId: String(data.paymentId),
         qrCodeBase64: data.qrCodeBase64,
         qrCodePix: data.qrCodePix || data.pixKey || "",
         timestamp: Date.now(),
@@ -588,7 +585,6 @@
     #sv4 .btn-gold{background:#e8c568;color:#142018}
     #sv4 .btn-gold:disabled{opacity:.58;cursor:not-allowed}
     </style>
-
     <div id="sv4" class="modal" role="dialog" aria-modal="true" aria-labelledby="svTitulo">
       <div class="sv-head">
         <h2 id="svTitulo">Solicitar saque</h2>
@@ -689,7 +685,6 @@
       const saqueWallet = wallet;
 
       try {
-        // 1) Reserva / zera no Firebase ANTES de chamar o Apps Script
         if (envio) {
           const DB = window.firebaseDB;
           const db = window.firebaseDb;
@@ -726,8 +721,6 @@
         }
 
         if (envio) {
-          // Registra somente após o Apps Script aceitar o pedido.
-          // Falha nesta etapa não deve devolver um saque já registrado.
           let saved = false;
           try {
             const w = saqueWallet;
@@ -756,15 +749,16 @@
         }
       } catch (err) {
         if (saiu) return;
-        // Rollback se reservamos mas o Apps Script falhou
         if (reservado) {
           try {
-
             await saqueWallet.run(saqueWallet.db, async tx => {
               const snap = await tx.get(saqueWallet.ref);
               if (!snap.exists() || amount(snap.data().saldoReservado) !== saldoOriginal) throw Error("Verifique a reserva.");
-              tx.update(saqueWallet.ref, {saldoConfirmado:amount(snap.data().saldoConfirmado)+saldoOriginal,
-                saldoReservado:0, ultimaAtualizacao:DB.serverTimestamp()});
+              tx.update(saqueWallet.ref, {
+                saldoConfirmado: amount(snap.data().saldoConfirmado) + saldoOriginal,
+                saldoReservado: 0,
+                ultimaAtualizacao: saqueWallet.DB.serverTimestamp()
+              });
             });
           } catch (rbErr) {
             console.warn("Falha no rollback do saldo", rbErr);
