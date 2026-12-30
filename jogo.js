@@ -64,6 +64,9 @@
     if (active(wallet)) return;
     wallet?.stop?.();
     wallet = null;
+    panel.open = false;
+    withdrawals = false;
+    showMovements(null);
     ready = false;
     credits = gains = 0;
     bets = {};
@@ -100,6 +103,7 @@
             }
           } catch (err) { notify(err.message,true); }
         }
+        if (ready || !snap.metadata.hasPendingWrites) showMovements(ready ? snap.data() : null);
         render();
         scheduleIdle();
       }, fail);
@@ -108,6 +112,7 @@
       if (!active(w)) return;
       console.error(err);
       ready = false;
+      showMovements(null);
       notify(err.message?.includes("runTransaction") ? err.message : "Carteira indisponível. Tentando reconectar…", true);
       render();
       setTimeout(() => { if (wallet === w) { w.stop?.(); wallet = null; connectWallet(); } }, 5000);
@@ -119,6 +124,65 @@
   const picker = $("picker");
   const slip = $("slip");
   const overlay = $("overlay");
+
+  // Extrato resumido por carteira, sem CPF nem chave Pix.
+  const panel = document.createElement("details");
+  panel.id = "copaExtrato";
+  panel.innerHTML = `<style>
+  #copaExtrato{grid-column:1/-1;box-sizing:border-box;width:100%;min-width:0;margin:7px 0;background:#0e2119;color:#f4f3e9;border:1px solid #30493e;border-radius:14px;font:13px/1.4 system-ui;text-align:left}
+  #copaExtrato summary{cursor:pointer;list-style:none;display:flex;align-items:center;justify-content:center;gap:9px;padding:10px 6px;font:bold 13px/1.4 system-ui;text-transform:uppercase;letter-spacing:.05em}
+  #copaExtrato summary::-webkit-details-marker{display:none}
+  #copaExtrato summary:after{content:"";width:7px;height:7px;border:solid #e8c568;border-width:0 2px 2px 0;transform:rotate(45deg);margin-top:-4px}
+  #copaExtrato[open] summary:after{transform:rotate(225deg);margin-top:4px}
+  #copaExtrato nav{display:flex;gap:6px;padding:0 10px 6px}
+  #copaExtrato button{flex:1;margin:0;padding:8px 0;border:1px solid #385345;border-radius:9px;background:transparent;color:#def0e6;font:600 13px system-ui;cursor:pointer}
+  #copaExtrato button[aria-pressed=true]{color:#102219;background:#edce7e}
+  #copaExtrato :focus-visible{outline:2px solid #edce7e}
+  #copaExtrato section{padding:0 13px 8px;display:block}
+  #copaExtrato article{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:4px;border-top:1px solid #294438;padding:8px 0}
+  #copaExtrato small{display:block;font:12px/1.5 system-ui;color:#bbd0c5}
+  #copaExtrato span{color:#f1d895;font-size:12px}
+  #copaExtrato p{margin:6px 0;color:#bed2c8;font:12px/1.4 system-ui}
+  </style>
+  <summary><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#edce7e" stroke-width="2" aria-hidden="true"><path d="M3 11a9 9 0 1 1 2 7M3 4v7h7M12 7v5l4 2"/></svg>Movimentações financeiras</summary>
+  <nav aria-label="Tipo de movimentação"><button type="button">Recargas</button><button type="button">Saques</button></nav>
+  <section aria-live="polite"></section>`;
+  $("sacar").after(panel);
+  const tabs = panel.querySelectorAll("button"), list = panel.querySelector("section");
+  const reais = new Intl.NumberFormat("pt-BR",{style:"currency",currency:"BRL"});
+  const dates = new Intl.DateTimeFormat("pt-BR",{dateStyle:"short",timeStyle:"short", timeZone:"America/Fortaleza"});
+  let movements = null, withdrawals = false;
+  function recent(rows) { return Array.isArray(rows) ? rows.slice(0,5) : []; }
+  function showMovements(data) {
+    movements = data;
+    tabs.forEach((b,i)=> b.setAttribute("aria-pressed",String(Boolean(i) === withdrawals)));
+    list.replaceChildren();
+    if (!data) { list.textContent = "Aguardando confirmação da carteira…"; return; }
+    const rows = recent(withdrawals ? data.ultimosSaques : data.ultimasRecargas);
+    if (!withdrawals && Array.isArray(data.pixAplicados)) {
+      for (const id of data.pixAplicados.slice(-5).reverse()) {
+        if (rows.length >= 5) break;
+        if (!rows.some(row=>row?.id === id)) rows.push({id});
+      }
+    }
+    const note = document.createElement("p");
+    note.textContent = withdrawals ? "Últimos 5 pedidos desde a atualização. O registro não confirma o pagamento." : "Últimas 5 recargas confirmadas";
+    list.append(note);
+    if (!rows.length) { note.textContent = withdrawals ? "Nenhum saque registrado desde a atualização." : "Nenhuma recarga registrada."; return; }
+    for (const item of rows) {
+      const row = document.createElement("article"), left = document.createElement("div");
+      const value = document.createElement("b"), date = document.createElement("small"), status = document.createElement("span");
+      value.textContent = Number.isSafeInteger(item?.valor) ? reais.format(item.valor) : "Pix • " + String(item?.id || "").slice(-6);
+      date.textContent = Number.isFinite(new Date(item?.ms).getTime()) ? dates.format(item.ms) : "Data e valor indisponíveis";
+      status.textContent = withdrawals ? "Pedido registrado" : "Confirmada";
+      if (!withdrawals) status.style.color = "#8ae2af";
+      left.append(value,date);
+      row.append(left,status);
+      list.append(row);
+    }
+  }
+  tabs.forEach((b,i)=> b.onclick = ()=>{ withdrawals = Boolean(i); showMovements(active(wallet) ? movements : null); });
+  showMovements(null);
 
   function readHistory() {
     try {
@@ -364,6 +428,7 @@
       const data = snap.data(), ids = data.pixAplicados || [];
       if (ids.includes(paymentId)) return;
       tx.update(w.ref, {credits:amount(amount(data.credits)+PRICE),
+        ultimasRecargas:[{id:paymentId, valor:PRICE, ms:Date.now()}, ...recent(data.ultimasRecargas)].slice(0,5),
         pixAplicados:[...ids,paymentId], ultimaAtualizacao:w.DB.serverTimestamp()});
     });
     localStorage.removeItem("pixPayment");
@@ -500,6 +565,7 @@
   }
 
   async function abrirSaque() {
+    const ownerWallet = wallet;
     if (spinning || !overlay.hidden) return;
 
     let valorGanhos = 0;
@@ -549,6 +615,7 @@
     let sessao, uid = "", busy = false, pronto = false, saiu = false, ctl;
 
     function fechar() {
+      if (busy) return;
       saiu = true;
       ctl?.abort();
       pix.value = cpf.value = "";
@@ -607,6 +674,7 @@
 
     async function chamar(dados) {
       if (saiu || busy) return;
+      if (!active(ownerWallet)) return fechar();
       const envio = dados.acao === "registrarFirebase";
       busy = true;
       bloquear();
@@ -658,20 +726,31 @@
         }
 
         if (envio) {
-          // Sucesso: limpa a reserva
+          // Registra somente após o Apps Script aceitar o pedido.
+          // Falha nesta etapa não deve devolver um saque já registrado.
+          let saved = false;
           try {
-            const DB = window.firebaseDB;
-            const db = window.firebaseDb;
-            await DB.updateDoc(saqueWallet.ref, {
-              saldoReservado: 0,
-              ultimaAtualizacao: DB.serverTimestamp(),
+            const w = saqueWallet;
+            const id = String(d.protocolo || dados.uid);
+            await w.run(w.db, async tx => {
+              const snap = await tx.get(w.ref);
+              if (!snap.exists()) throw Error("Carteira indisponível.");
+              const data = snap.data(), rows = recent(data.ultimosSaques);
+              if (rows.some(row=>row.id === id)) return;
+              if (amount(data.saldoReservado) !== saldoOriginal) throw Error("Confira a reserva.");
+              tx.update(w.ref, {
+                saldoReservado:0,
+                ultimosSaques:[{id,valor:saldoOriginal,ms:Date.now()}, ...rows].slice(0,5),
+                ultimaAtualizacao:w.DB.serverTimestamp()
+              });
             });
+            saved = true;
           } catch (err) {
-            console.warn("Não foi possível limpar saldoReservado", err);
+            console.warn("Falha ao atualizar extrato do saque", err);
           }
           pix.value = cpf.value = "";
           uid = "";
-          msg.textContent = "Pedido registrado. Os ganhos foram debitados. Aguarde a análise.";
+          msg.textContent = saved ? "Pedido registrado. Aguarde a análise." : "Pedido registrado, mas o extrato não foi atualizado. Não repita o pedido. Contate o suporte.";
           pronto = false;
           bloquear();
         }
