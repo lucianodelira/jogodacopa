@@ -29,40 +29,24 @@
   ].map(([id, name, short, cell, body, band]) => ({ id, name, short, cell, body, band }));
 
   const byId = Object.fromEntries(TEAMS.map((team) => [team.id, team]));
-  function migrateWallet() {
-    if (localStorage.getItem("walletV2") === "1") return;
-    localStorage.setItem("prize", "0");
-    localStorage.setItem("walletV2", "1");
+
+  // A seleção é um rascunho. Só Jogar movimenta a carteira.
+  let credits = 0, gains = 0, bets = {}, history = readHistory();
+  let wallet = null, ready = false, pending = false;
+  // Cada unidade usa primeiro um crédito, depois R$ 1 dos ganhos confirmados.
+  function split(cost, balance, earnings) {
+    const usedCredits = Math.min(cost, balance);
+    const usedGains = cost - usedCredits;
+    return {usedCredits, usedGains, creditsLeft: balance-usedCredits, gainsLeft: earnings-usedGains};
   }
-
-  migrateWallet();
-  let credits = readNum("credits");
-  let gains = readNum("prize");
-  let bets = {};
-  let history = readHistory();
-
-  let stakeCredits = 0;
-  let stakeGains = 0;
-  try {
-    const saved = JSON.parse(localStorage.getItem("openBets") || "{}");
-    const split = JSON.parse(localStorage.getItem("stakeSplit") || "{}");
-    if (saved && typeof saved === "object") {
-      Object.entries(saved).forEach(([id, value]) => {
-        const amount = Math.floor(Number(value));
-        if (byId[id] && amount > 0 && amount <= MAX_STAKE && Object.keys(bets).length < MAX_TEAMS) bets[id] = amount;
-      });
-    }
-    const open = Object.values(bets).reduce((sum, value) => sum + value, 0);
-    const fromCredits = Math.max(0, Math.floor(Number(split.credits) || 0));
-    const fromGains = Math.max(0, Math.floor(Number(split.gains) || 0));
-    if (fromCredits + fromGains === open) {
-      stakeCredits = fromCredits;
-      stakeGains = fromGains;
-    } else stakeCredits = open;
-  } catch {
-    bets = {};
-    stakeCredits = 0;
-    stakeGains = 0;
+  const draft = () => split(wager(), credits, gains);
+  const available = () => credits + gains - wager();
+  const active = w => !!w && wallet === w && w.uid === window.usuarioAtual?.uid && w.db === window.firebaseDb;
+  const locked = () => pending || spinning;
+  function amount(value) {
+    const n = Number(value ?? 0);
+    if (!Number.isSafeInteger(n) || n < 0) throw Error("Saldo inválido.");
+    return n;
   }
   let spinning = false;
   let spotlight = 0;
@@ -74,121 +58,67 @@
   let pollTimer = 0;
   let toastTimer = 0;
 
-  // === Firebase wallet sync ===
-  let syncing = false;
-  let unsubscribeWallet = null;
-  let walletUpdateTimeout = 0;
-  let firebaseReady = false;
-  let pendingSync = false;
 
-  function scheduleWalletUpdate() {
-    if (!firebaseReady) return;
-    clearTimeout(walletUpdateTimeout);
-    pendingSync = true;
-    walletUpdateTimeout = setTimeout(updateWalletInFirebase, 400);
-  }
-
-  async function updateWalletInFirebase() {
-    if (!firebaseReady || !window.usuarioAtual || !window.firebaseDb || !window.firebaseDB || syncing) return;
-    const uid = window.usuarioAtual.uid;
-    const DB = window.firebaseDB;
-    const db = window.firebaseDb;
-    const ref = DB.doc(db, "carteiras", uid);
-    syncing = true;
+  async function connectWallet() {
+    const uid = window.usuarioAtual?.uid, db = window.firebaseDb, DB = window.firebaseDB;
+    if (active(wallet)) return;
+    wallet?.stop?.();
+    wallet = null;
+    ready = false;
+    credits = gains = 0;
+    bets = {};
+    render();
+    if (!uid || !db || !DB) return;
+    const w = wallet = { uid, db, DB, ref: DB.doc(db, "carteiras", uid) };
     try {
-      await DB.updateDoc(ref, {
-        saldoConfirmado: gains,
-        credits: credits,
-        ultimaAtualizacao: DB.serverTimestamp(),
+      // Reutiliza o SDK modular da página caso ela só exponha parte das funções.
+      w.run = DB.runTransaction;
+      if (!w.run) {
+        const src = performance.getEntriesByType("resource").map(e => e.name)
+          .find(url => /^https:\/\/www\.gstatic\.com\/firebasejs\/[0-9.]+\/firebase-firestore\.js$/.test(url));
+        if (src) w.run = (await import(src)).runTransaction;
+      }
+      if (!w.run) throw Error("Inclua runTransaction em window.firebaseDB.");
+      if (!active(w)) return;
+      await w.run(db, async tx => {
+        const snap = await tx.get(w.ref);
+        if (!snap.exists()) tx.set(w.ref, {credits:0, saldoConfirmado:0, saldoReservado:0, ultimaAtualizacao:DB.serverTimestamp()});
       });
-      pendingSync = false;
-    } catch (e) {
-      try {
-        await DB.setDoc(
-          ref,
-          {
-            saldoConfirmado: gains,
-            credits: credits,
-            saldoReservado: 0,
-            ultimaAtualizacao: DB.serverTimestamp(),
-          },
-          { merge: true }
-        );
-        pendingSync = false;
-      } catch (err) {
-        console.warn("Falha ao sincronizar carteira", err);
-        pendingSync = true;
-      }
-    } finally {
-      syncing = false;
-    }
-  }
-
-  async function loadWalletFromFirebase() {
-    if (!window.usuarioAtual || !window.firebaseDb || !window.firebaseDB) return;
-    const uid = window.usuarioAtual.uid;
-    const DB = window.firebaseDB;
-    const db = window.firebaseDb;
-    const ref = DB.doc(db, "carteiras", uid);
-
-    try {
-      const snap = await DB.getDoc(ref);
-      if (snap.exists()) {
-        const data = snap.data();
-        // Firebase é a fonte da verdade
-        gains = Math.floor(Number(data.saldoConfirmado) || 0);
-        credits = data.credits !== undefined ? Math.floor(Number(data.credits) || 0) : 0;
-        localStorage.setItem("credits", String(credits));
-        localStorage.setItem("prize", String(gains));
-        render();
-      } else {
-        // Documento novo: inicia zerado (não confia no localStorage)
-        gains = 0;
-        credits = 0;
-        localStorage.setItem("credits", "0");
-        localStorage.setItem("prize", "0");
-        await DB.setDoc(ref, {
-          saldoConfirmado: 0,
-          credits: 0,
-          saldoReservado: 0,
-          ultimaAtualizacao: DB.serverTimestamp(),
-        });
-        render();
-      }
-      firebaseReady = true;
-
-      if (unsubscribeWallet) unsubscribeWallet();
-      unsubscribeWallet = DB.onSnapshot(ref, (doc) => {
-        if (syncing || !doc.exists()) return;
-        const data = doc.data();
-        const newGains = Math.floor(Number(data.saldoConfirmado) || 0);
-        const newCredits = data.credits !== undefined ? Math.floor(Number(data.credits) || 0) : credits;
-        if (newGains !== gains || newCredits !== credits) {
-          gains = newGains;
-          credits = newCredits;
-          localStorage.setItem("credits", String(credits));
-          localStorage.setItem("prize", String(gains));
-          render();
+      if (!active(w)) return;
+      w.stop = DB.onSnapshot(w.ref, { includeMetadataChanges:true }, snap => {
+        if (!active(w)) return;
+        ready = false;
+        if (snap.exists() && !snap.metadata.fromCache && !snap.metadata.hasPendingWrites) {
+          try {
+            const previous = draft();
+            credits = amount(snap.data().credits);
+            gains = amount(snap.data().saldoConfirmado);
+            ready = true;
+            if (!locked() && (available() < 0 || draft().usedGains > previous.usedGains)) {
+              bets = {};
+              notify("Saldo alterado. Escolha os clubes novamente.", true);
+            }
+          } catch (err) { notify(err.message,true); }
         }
-      });
-    } catch (e) {
-      console.warn("Erro ao carregar carteira do Firebase — operando em modo offline/local até reconectar", e);
-      // Não marca firebaseReady = true para não sobrescrever o Firestore com dados locais potencialmente desatualizados
-      notify("Sem conexão com a carteira. Os valores podem estar desatualizados.", true);
+        render();
+        scheduleIdle();
+      }, fail);
+    } catch (err) { fail(err); }
+    function fail(err) {
+      if (!active(w)) return;
+      console.error(err);
+      ready = false;
+      notify(err.message?.includes("runTransaction") ? err.message : "Carteira indisponível. Tentando reconectar…", true);
+      render();
+      setTimeout(() => { if (wallet === w) { w.stop?.(); wallet = null; connectWallet(); } }, 5000);
     }
   }
-  // === Fim Firebase ===
 
   const $ = (id) => document.getElementById(id);
   const wheel = $("wheel");
   const picker = $("picker");
   const slip = $("slip");
   const overlay = $("overlay");
-
-  function readNum(key) {
-    const value = Number(localStorage.getItem(key));
-    return Number.isFinite(value) && value > 0 ? Math.floor(value) : 0;
-  }
 
   function readHistory() {
     try {
@@ -197,24 +127,6 @@
     } catch {
       return [];
     }
-  }
-
-  function readList(key) {
-    try {
-      const parsed = JSON.parse(localStorage.getItem(key) || "[]");
-      return Array.isArray(parsed) ? parsed.slice(0, 8) : [];
-    } catch {
-      return [];
-    }
-  }
-
-  function save() {
-    localStorage.setItem("credits", String(credits));
-    localStorage.setItem("prize", String(gains));
-    localStorage.setItem("lastWinners", JSON.stringify(history));
-    localStorage.setItem("openBets", JSON.stringify(bets));
-    localStorage.setItem("stakeSplit", JSON.stringify({ credits: stakeCredits, gains: stakeGains }));
-    scheduleWalletUpdate();
   }
 
   function crest(team) {
@@ -266,8 +178,12 @@
   }
 
   function render() {
-    $("credits").textContent = String(credits);
-    $("gains").textContent = String(gains);
+
+    const enabled = ready && active(wallet);
+    const selection = draft();
+    $("credits").textContent = enabled && !pending ? String(selection.creditsLeft) : "…";
+    $("gains").textContent = enabled && !pending ? String(selection.gainsLeft) : "…";
+    $("recarga").disabled = $("sacar").disabled = !enabled || locked();
     const max = Math.max(0, ...Object.values(bets), 0) * MULT;
     $("max").textContent = String(max);
     const hot = TEAMS[spotlight];
@@ -284,12 +200,12 @@
         <p class="hub-sub">Acerto paga 5× o crédito do clube</p>
       </div>`;
     const play = $("play");
-    play.disabled = spinning || wager() === 0;
-    play.textContent = spinning ? "Girando" : wager() === 0 ? "Escolha os clubes" : "Jogar";
+    play.disabled = !enabled || locked() || wager() === 0;
+    play.textContent = pending ? "Confirmando…" : spinning ? "Girando" : wager() === 0 ? "Escolha os clubes" : "Jogar";
     $("machine").classList.toggle("is-win", winFlash);
     picker.innerHTML = TEAMS.map((team) => {
       const stake = bets[team.id] || 0;
-      return `<button type="button" class="club${stake ? " is-on" : ""}" data-bet="${team.id}" ${spinning ? "disabled" : ""} aria-label="Apostar 1 crédito em ${team.name}">
+      return `<button type="button" class="club${stake ? " is-on" : ""}" data-bet="${team.id}" ${locked() || !enabled || available() <= 0 ? "disabled" : ""} aria-label="Apostar 1 crédito em ${team.name}">
         ${crest(team)}<span class="club-name">${team.name}</span>${stake ? `<span class="club-stake">${stake}</span>` : ""}
       </button>`;
     }).join("");
@@ -298,28 +214,21 @@
       ? `<ul class="slip-list">${rows
           .map(([id, stake]) => {
             const team = byId[id];
-            return `<li class="slip-row">${crest(team)}<b>${team.name}</b><em>${stake}</em><button class="minus" type="button" data-remove="${id}" aria-label="Tirar 1 crédito de ${team.name}">−</button></li>`;
+            return `<li class="slip-row">${crest(team)}<b>${team.name}</b><em>${stake}</em><button class="minus" type="button" data-remove="${id}" ${locked() ? "disabled" : ""} aria-label="Tirar 1 crédito de ${team.name}">−</button></li>`;
           })
-          .join("")}</ul><div class="slip-foot"><span>Em jogo: ${money(wager())}</span><button class="btn-text" type="button" id="clear">Limpar</button></div>`
+          .join("")}</ul><div class="slip-foot"><span>Em jogo: ${money(wager())}<br><small>${selection.usedCredits} crédito(s) + ${money(selection.usedGains)} dos ganhos</small></span><button class="btn-text" type="button" id="clear" ${locked() ? "disabled" : ""}>Limpar</button></div>`
       : "";
     const hist = $("history");
     $("history-empty").hidden = history.length > 0;
     hist.innerHTML = history.map((id) => crest(byId[id])).join("");
-    save();
   }
 
   function place(id) {
-    if (spinning) return;
+    if (locked() || !ready || !active(wallet) || !Object.hasOwn(byId,id)) return;
+    if (available() <= 0) return notify("Créditos e ganhos insuficientes.", true);
     const current = bets[id] || 0;
     if (!current && Object.keys(bets).length >= MAX_TEAMS) return notify("No máximo 5 clubes por rodada.", true);
     if (current >= MAX_STAKE) return notify("Máximo de 5 neste clube.", true);
-    if (credits >= 1) {
-      credits -= 1;
-      stakeCredits += 1;
-    } else if (gains >= 1) {
-      gains -= 1;
-      stakeGains += 1;
-    } else return notify("Sem saldo. Recarregue via PIX.", true);
     bets[id] = current + 1;
     blip("sfx-click");
     render();
@@ -327,45 +236,62 @@
   }
 
   function remove(id) {
-    if (spinning || !bets[id]) return;
-    bets[id] -= 1;
-    if (!bets[id]) delete bets[id];
-    if (stakeGains > 0) {
-      stakeGains -= 1;
-      gains += 1;
-    } else if (stakeCredits > 0) {
-      stakeCredits -= 1;
-      credits += 1;
-    } else credits += 1;
+    if (locked() || !Object.hasOwn(bets,id)) return;
+    if (--bets[id] === 0) delete bets[id];
     blip("sfx-click");
     render();
     scheduleIdle();
   }
 
   function clearBets() {
-    if (spinning) return;
-    credits += stakeCredits;
-    gains += stakeGains;
-    stakeCredits = 0;
-    stakeGains = 0;
+    if (locked()) return;
     bets = {};
     render();
     scheduleIdle();
   }
 
   function wait(ms) {
-    return new Promise((resolve) => setTimeout(resolve, ms));
+    return new Promise(resolve => setTimeout(resolve, ms));
   }
 
   async function play() {
-    if (spinning || !wager()) {
-      if (!wager()) notify("Escolha pelo menos um clube.", true);
+    const w = wallet, cost = wager();
+    if (locked() || !active(w) || !ready || !cost || available() < 0) return;
+    const authorized = draft();
+    pending = true;
+    clearTimeout(holdTimer);
+    holding = winFlash = false;
+    render();
+    const ticket = {...bets};
+    const winner = crypto.getRandomValues(new Uint32Array(1))[0] % TEAMS.length;
+    const team = TEAMS[winner], gain = (ticket[team.id] || 0) * MULT;
+    try {
+      // Em caso de concorrência o Firestore repete a leitura com o mesmo bilhete e resultado.
+      await w.run(w.db, async tx => {
+        const snap = await tx.get(w.ref);
+        if (!active(w) || !snap.exists()) throw Error("Conta indisponível.");
+        const data = snap.data(), balance = amount(data.credits);
+        const debit = split(cost, balance, amount(data.saldoConfirmado));
+        // Não aumente o gasto em ganhos se outra aba consumiu os créditos.
+        if (debit.gainsLeft < 0 || debit.usedGains > authorized.usedGains)
+          throw Error("Saldo alterado. Selecione novamente.");
+        const patch = {credits:debit.creditsLeft, ultimaAtualizacao:w.DB.serverTimestamp()};
+        if (debit.usedGains || gain) patch.saldoConfirmado = amount(debit.gainsLeft + gain);
+        tx.update(w.ref, patch);
+      });
+    } catch (err) {
+      pending = false;
+      bets = {};
+      console.error(err);
+      notify(err.message === "Saldo alterado. Selecione novamente." ? err.message : "Rodada não confirmada. Confira o saldo.", true);
+      render();
+      scheduleIdle();
       return;
     }
+    pending = false;
+    bets = {};
+    if (!active(w)) { render(); return; }
     const reduced = matchMedia("(prefers-reduced-motion: reduce)").matches;
-    const buf = new Uint32Array(1);
-    crypto.getRandomValues(buf);
-    const winner = buf[0] % TEAMS.length;
     const steps = reduced ? 1 : TEAMS.length * 2 + winner + 1;
     spinning = true;
     holding = false;
@@ -380,14 +306,11 @@
     }
     spotlight = winner;
     $("sfx-spin").pause();
-    const team = TEAMS[winner];
-    const gain = (bets[team.id] || 0) * MULT;
-    history = [team.id, ...history].slice(0, 10);
-    bets = {};
-    stakeCredits = 0;
-    stakeGains = 0;
+
+    if (!active(w)) { spinning = false; render(); scheduleIdle(); return; }
+    history = [team.id, ...history].slice(0,10);
+    try { localStorage.setItem("lastWinners", JSON.stringify(history)); } catch {}
     if (gain > 0) {
-      gains += gain;
       winFlash = true;
       blip("sfx-win");
       notify(`Acertou ${team.name}. +${money(gain)} nos ganhos`);
@@ -409,7 +332,7 @@
 
   function scheduleIdle() {
     clearInterval(idleTimer);
-    if (spinning || holding || wager()) return;
+    if (locked() || holding || wager()) return;
     idleTimer = setInterval(() => {
       spotlight = (spotlight + 1) % TEAMS.length;
       render();
@@ -432,25 +355,30 @@
     clearTimeout(pollTimer);
   }
 
-  function grant(paymentId) {
-    const done = readList("creditedPix");
-    if (done.includes(paymentId)) return;
-    done.push(paymentId);
-    localStorage.setItem("creditedPix", JSON.stringify(done.slice(-40)));
-    localStorage.removeItem("pixPayment");
-    credits += PRICE;
-    notify(`PIX confirmado. +${PRICE} créditos.`);
-    render();
-  }
 
+  async function grant(paymentId, w) {
+    if (!active(w) || !paymentId) throw Error("Conta ou pagamento inválido.");
+    await w.run(w.db, async tx => {
+      const snap = await tx.get(w.ref);
+      if (!active(w) || !snap.exists()) throw Error("Carteira indisponível.");
+      const data = snap.data(), ids = data.pixAplicados || [];
+      if (ids.includes(paymentId)) return;
+      tx.update(w.ref, {credits:amount(amount(data.credits)+PRICE),
+        pixAplicados:[...ids,paymentId], ultimaAtualizacao:w.DB.serverTimestamp()});
+    });
+    localStorage.removeItem("pixPayment");
+    notify("PIX confirmado.");
+  }
   async function watch(payment) {
+    const w = wallet;
     clearTimeout(pollTimer);
     const tick = async () => {
+      if (!active(w)) return;
       try {
         const data = await pix(`action=getPaymentStatus&paymentId=${encodeURIComponent(payment.paymentId)}`);
         const status = String(data.status || "").toLowerCase();
         if (data.success && (status === "approved" || status === "paid")) {
-          grant(payment.paymentId);
+          await grant(payment.paymentId, w);
           openPay(payment, "approved");
           return;
         }
@@ -512,11 +440,14 @@
   }
 
   async function startPay(force) {
+    if (!ready || !active(wallet) || locked()) return;
+    const owner = wallet.uid;
     openPay("loading");
     if (!force) {
       try {
         const saved = JSON.parse(localStorage.getItem("pixPayment") || "null");
-        if (saved && saved.paymentId && Date.now() - saved.timestamp < TTL) {
+        if (saved && saved.owner === owner && saved.paymentId && Date.now() - saved.timestamp < TTL) {
+          if (owner !== wallet?.uid) return;
           openPay(saved);
           watch(saved);
           return;
@@ -529,12 +460,13 @@
       const data = await pix("action=createPayment");
       if (!data.success || !data.paymentId || !data.qrCodeBase64) throw new Error(data.message || "Não foi possível gerar o PIX.");
       const saved = {
-        paymentId: String(data.paymentId),
+        owner, paymentId: String(data.paymentId),
         qrCodeBase64: data.qrCodeBase64,
         qrCodePix: data.qrCodePix || data.pixKey || "",
         timestamp: Date.now(),
       };
       localStorage.setItem("pixPayment", JSON.stringify(saved));
+      if (owner !== wallet?.uid) return;
       openPay(saved);
       watch(saved);
     } catch (error) {
@@ -686,6 +618,7 @@
 
       let saldoOriginal = 0;
       let reservado = false;
+      const saqueWallet = wallet;
 
       try {
         // 1) Reserva / zera no Firebase ANTES de chamar o Apps Script
@@ -693,20 +626,16 @@
           const DB = window.firebaseDB;
           const db = window.firebaseDb;
           const ref = DB.doc(db, "carteiras", window.usuarioAtual.uid);
-          const snap = await DB.getDoc(ref);
-          if (!snap.exists()) throw new Error("Carteira não encontrada");
-          saldoOriginal = Math.floor(Number(snap.data().saldoConfirmado) || 0);
-          if (saldoOriginal < MIN_WITHDRAW) throw new Error("Saldo insuficiente");
 
-          await DB.updateDoc(ref, {
-            saldoConfirmado: 0,
-            saldoReservado: saldoOriginal,
-            ultimaAtualizacao: DB.serverTimestamp(),
+          await wallet.run(db, async tx => {
+            const snap = await tx.get(ref);
+            if (!snap.exists()) throw Error("Carteira não encontrada");
+            saldoOriginal = amount(snap.data().saldoConfirmado);
+            if (saldoOriginal !== valorGanhos || saldoOriginal < MIN_WITHDRAW || amount(snap.data().saldoReservado))
+              throw Error("Saldo alterado ou saque em andamento. Reabra o saque.");
+            tx.update(ref, {saldoConfirmado:0, saldoReservado:saldoOriginal, ultimaAtualizacao:DB.serverTimestamp()});
           });
           reservado = true;
-          gains = 0;
-          save();
-          render();
           msg.textContent = "Saldo reservado. Registrando pedido…";
         }
 
@@ -733,7 +662,7 @@
           try {
             const DB = window.firebaseDB;
             const db = window.firebaseDb;
-            await DB.updateDoc(DB.doc(db, "carteiras", window.usuarioAtual.uid), {
+            await DB.updateDoc(saqueWallet.ref, {
               saldoReservado: 0,
               ultimaAtualizacao: DB.serverTimestamp(),
             });
@@ -751,16 +680,13 @@
         // Rollback se reservamos mas o Apps Script falhou
         if (reservado) {
           try {
-            const DB = window.firebaseDB;
-            const db = window.firebaseDb;
-            await DB.updateDoc(DB.doc(db, "carteiras", window.usuarioAtual.uid), {
-              saldoConfirmado: saldoOriginal,
-              saldoReservado: 0,
-              ultimaAtualizacao: DB.serverTimestamp(),
+
+            await saqueWallet.run(saqueWallet.db, async tx => {
+              const snap = await tx.get(saqueWallet.ref);
+              if (!snap.exists() || amount(snap.data().saldoReservado) !== saldoOriginal) throw Error("Verifique a reserva.");
+              tx.update(saqueWallet.ref, {saldoConfirmado:amount(snap.data().saldoConfirmado)+saldoOriginal,
+                saldoReservado:0, ultimaAtualizacao:DB.serverTimestamp()});
             });
-            gains = saldoOriginal;
-            save();
-            render();
           } catch (rbErr) {
             console.warn("Falha no rollback do saldo", rbErr);
           }
@@ -826,7 +752,11 @@
   const regra = document.querySelector(".rules li:last-child span");
   if (regra) regra.textContent = "Os pontos do jogo não comprovam saldo financeiro. Solicitações ficam sujeitas à conferência.";
 
-  $("sacar").onclick = () => { abrirSaque(); };
+  $("sacar").onclick = () => {
+    if (locked() || !ready || !active(wallet)) return;
+    if (draft().usedGains) return notify("Limpe ou confirme a seleção antes de sacar os ganhos.", true);
+    abrirSaque();
+  };
 
   $("sound").onclick = () => {
     soundOn = !soundOn;
@@ -837,6 +767,7 @@
   renderSound();
   render();
   scheduleIdle();
-  loadWalletFromFirebase();
 
+  connectWallet();
+  setInterval(() => { if (wallet ? !active(wallet) : window.usuarioAtual?.uid && window.firebaseDb && window.firebaseDB) connectWallet(); }, 500);
 })();
