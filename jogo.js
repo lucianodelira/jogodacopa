@@ -55,7 +55,9 @@
   let soundOn = localStorage.getItem("copaSound") === "on";
   let idleTimer = 0;
   let holdTimer = 0;
-  let pollTimer = 0;
+  let monitor = null;
+  let panel = null;
+  let roundView = null;
   let toastTimer = 0;
 
 
@@ -63,6 +65,8 @@
     const uid = window.usuarioAtual?.uid, db = window.firebaseDb, DB = window.firebaseDB;
     if (active(wallet)) return;
     wallet?.stop?.();
+    stopWatch();
+    if (panel) closeOverlay();
     wallet = null;
     ready = false;
     credits = gains = 0;
@@ -90,6 +94,8 @@
         ready = false;
         if (snap.exists() && !snap.metadata.fromCache && !snap.metadata.hasPendingWrites) {
           try {
+            w.version = (w.version || 0) + 1;
+            w.applied = snap.data().pixAplicados || [];
             const previous = draft();
             credits = amount(snap.data().credits);
             gains = amount(snap.data().saldoConfirmado);
@@ -102,6 +108,12 @@
         }
         render();
         scheduleIdle();
+        if (ready && !w.resumed) {
+          w.resumed = true;
+          const saved = readPix(w);
+          if (saved && !hasPix(w.applied, saved.paymentId)) watch(saved, w);
+          else if (saved) forgetPix(w, saved);
+        }
       }, fail);
     } catch (err) { fail(err); }
     function fail(err) {
@@ -180,7 +192,8 @@
   function render() {
 
     const enabled = ready && active(wallet);
-    const selection = draft();
+    // Uma atualização do Firebase pode conter o prêmio antes de terminar o giro.
+    const selection = spinning && roundView?.wallet === wallet ? roundView : draft();
     $("credits").textContent = enabled && !pending ? String(selection.creditsLeft) : "…";
     $("gains").textContent = enabled && !pending ? String(selection.gainsLeft) : "…";
     $("recarga").disabled = $("sacar").disabled = !enabled || locked();
@@ -258,6 +271,7 @@
     const w = wallet, cost = wager();
     if (locked() || !active(w) || !ready || !cost || available() < 0) return;
     const authorized = draft();
+    roundView = { ...authorized, wallet: w };
     pending = true;
     clearTimeout(holdTimer);
     holding = winFlash = false;
@@ -267,7 +281,7 @@
     const team = TEAMS[winner], gain = (ticket[team.id] || 0) * MULT;
     try {
       // Em caso de concorrência o Firestore repete a leitura com o mesmo bilhete e resultado.
-      await w.run(w.db, async tx => {
+      const settled = await w.run(w.db, async tx => {
         const snap = await tx.get(w.ref);
         if (!active(w) || !snap.exists()) throw Error("Conta indisponível.");
         const data = snap.data(), balance = amount(data.credits);
@@ -278,7 +292,15 @@
         const patch = {credits:debit.creditsLeft, ultimaAtualizacao:w.DB.serverTimestamp()};
         if (debit.usedGains || gain) patch.saldoConfirmado = amount(debit.gainsLeft + gain);
         tx.update(w.ref, patch);
+        return { ...debit, version:w.version };
       });
+      if (active(w)) {
+        roundView = { ...settled, wallet:w };
+        if (w.version === settled.version) {
+          credits = settled.creditsLeft;
+          gains = settled.gainsLeft + gain;
+        }
+      }
     } catch (err) {
       pending = false;
       bets = {};
@@ -299,13 +321,14 @@
     clearInterval(idleTimer);
     blip("sfx-spin");
     for (let step = 0; step < steps; step += 1) {
-      spotlight = step % TEAMS.length;
+      spotlight = reduced ? winner : step % TEAMS.length;
       render();
       const progress = step / Math.max(1, steps - 1);
       await wait(reduced ? 0 : Math.round(28 + progress ** 2.4 * 210));
     }
     spotlight = winner;
-    $("sfx-spin").pause();
+    $("sfx-spin")?.pause();
+    roundView = null;
 
     if (!active(w)) { spinning = false; render(); scheduleIdle(); return; }
     history = [team.id, ...history].slice(0,10);
@@ -344,76 +367,159 @@
   }
 
   async function pix(query) {
-    const response = await fetch(`${SCRIPT}?${query}`);
-    const data = await response.json();
-    return data;
+    const ctl = new AbortController();
+    const timer = setTimeout(() => ctl.abort(), query.startsWith("action=create") ? 30000 : 12000);
+    try {
+      const response = await fetch(SCRIPT + "?" + query, {cache:"no-store", signal:ctl.signal});
+      if (!response.ok) throw Error("Serviço Pix indisponível.");
+      return await response.json();
+    } finally { clearTimeout(timer); }
   }
 
   function closeOverlay() {
+    panel = null;
     overlay.hidden = true;
     overlay.innerHTML = "";
-    clearTimeout(pollTimer);
+    overlay.onclick = null;
+    // A consulta pertence à carteira e continua com a janela fechada.
   }
 
+  const hasPix = (ids, id) => Array.isArray(ids) && ids.some(x => String(x) === String(id));
+  function readPix(w) {
+    try {
+      const p = JSON.parse(localStorage.getItem("pixPayment"));
+      if (p?.owner === w.uid && p.paymentId && p.qrCodeBase64 &&
+          Number.isFinite(p.timestamp) && Date.now() - p.timestamp < TTL)
+        return {...p, paymentId:String(p.paymentId)};
+    } catch {}
+    return null;
+  }
+  function forgetPix(w, p) {
+    try {
+      const old = JSON.parse(localStorage.getItem("pixPayment"));
+      if (old?.owner === w.uid && String(old.paymentId) === p.paymentId)
+        localStorage.removeItem("pixPayment");
+    } catch {}
+  }
 
   async function grant(paymentId, w) {
     if (!active(w) || !paymentId) throw Error("Conta ou pagamento inválido.");
-    await w.run(w.db, async tx => {
+    const result = await w.run(w.db, async tx => {
       const snap = await tx.get(w.ref);
       if (!active(w) || !snap.exists()) throw Error("Carteira indisponível.");
       const data = snap.data(), ids = data.pixAplicados || [];
-      if (ids.includes(paymentId)) return;
-      tx.update(w.ref, {credits:amount(amount(data.credits)+PRICE),
+      if (!Array.isArray(ids)) throw Error("Histórico Pix inválido.");
+      const applied = hasPix(ids, paymentId);
+      const total = amount(amount(data.credits) + (applied ? 0 : PRICE));
+      if (!applied) tx.update(w.ref, {credits:total,
         pixAplicados:[...ids,paymentId], ultimaAtualizacao:w.DB.serverTimestamp()});
+      return total;
     });
-    localStorage.removeItem("pixPayment");
-    notify("PIX confirmado.");
+    if (!active(w)) return;
+    // Usa o total da transação, sem somar novamente quando o listener chegar.
+    if (!hasPix(w.applied, paymentId)) credits = result;
+    if (w.version) ready = true; // A transação acabou de confirmar o saldo no servidor.
+    render();
   }
-  async function watch(payment) {
-    const w = wallet;
-    clearTimeout(pollTimer);
-    const tick = async () => {
-      if (!active(w)) return;
-      try {
-        const data = await pix(`action=getPaymentStatus&paymentId=${encodeURIComponent(payment.paymentId)}`);
-        const status = String(data.status || "").toLowerCase();
-        if (data.success && (status === "approved" || status === "paid")) {
-          await grant(payment.paymentId, w);
-          openPay(payment, "approved");
-          return;
-        }
-        if (data.success && status && status !== "pending" && status !== "in_process") {
-          openPay(null, data.statusDetail || data.status);
-          return;
-        }
-      } catch {
-        /* tenta de novo */
-      }
-      pollTimer = setTimeout(tick, 5000);
+
+  function stopWatch() {
+    clearTimeout(monitor?.timer);
+    monitor = null;
+  }
+
+  function watch(p, w) {
+    if (monitor?.w === w && monitor.p.paymentId === p.paymentId) return wakePix();
+    stopWatch();
+    const m = monitor = {p, w, busy:false, approved:false, errors:0};
+    const current = () => monitor === m && active(w);
+    const visible = () => panel?.w === w && panel.id === p.paymentId;
+    const message = text => {
+      if (visible() && $("pix-status")) $("pix-status").textContent = text;
     };
-    pollTimer = setTimeout(tick, 3500);
+    function finish(error) {
+      stopWatch();
+      forgetPix(w, p);
+      if (visible()) {
+        if (error) openPay(null, error);
+        else closeOverlay();
+      }
+      notify(error || "Pix confirmado. Créditos atualizados.", !!error);
+    }
+    m.tick = async () => {
+      if (!current() || m.busy) return;
+      clearTimeout(m.timer);
+      m.busy = true;
+      const started = Date.now();
+      try {
+        if (!m.approved) {
+          message("Consultando pagamento…");
+          const data = await pix("action=getPaymentStatus&paymentId=" + encodeURIComponent(p.paymentId));
+          if (!current()) return;
+          if (!data.success || (data.paymentId != null && String(data.paymentId) !== p.paymentId))
+            throw Error("Consulta indisponível.");
+          const status = String(data.status || "").trim().toLowerCase();
+          m.approved = ["approved","paid"].includes(status);
+          if (["rejected","cancelled","canceled","expired","refunded","charged_back"].includes(status))
+            return finish("Pix encerrado sem crédito. Confira o pagamento.");
+          if (!m.approved && Date.now() - p.timestamp >= TTL)
+            return finish("O prazo do QR Code terminou. Se já pagou, confira o extrato antes de gerar outro.");
+        }
+        if (m.approved) {
+          message("Pix aprovado. Atualizando créditos…");
+          await grant(p.paymentId, w);
+          if (current()) finish();
+          return;
+        }
+        m.errors = 0;
+        message("Aguardando pagamento…");
+      } catch {
+        if (!current()) return;
+        m.errors++;
+        message(m.approved ? "Pix aprovado. Tentando atualizar o saldo. Não pague novamente." :
+          "Falha na consulta. Tentando novamente…");
+      } finally {
+        m.busy = false;
+        if (current()) {
+          const interval = document.hidden ? 10000 : started - p.timestamp < 90000 ? 2000 : 5000;
+          const delay = m.errors ? Math.min(15000, 2000 * m.errors) :
+            Math.max(700, interval - (Date.now() - started));
+          m.timer = setTimeout(m.tick, delay);
+        }
+      }
+    };
+    m.tick();
   }
+
+  function wakePix() {
+    if (!document.hidden) monitor?.tick?.();
+  }
+  window.addEventListener("focus", wakePix);
+  window.addEventListener("pageshow", wakePix);
+  window.addEventListener("online", wakePix);
+  document.addEventListener("visibilitychange", wakePix);
 
   function openPay(payment, error) {
     overlay.hidden = false;
-    const body = !payment
-      ? `<p class="muted" style="margin-top:12px">${error || "Gerando PIX…"}</p>${error ? "" : '<div class="spinner"></div>'}`
-      : payment === "loading"
-        ? `<div class="spinner"></div>`
-        : error
-          ? `<p class="muted" style="margin-top:12px">${error}</p><div class="actions"><button class="btn-gold" type="button" id="retry">Tentar de novo</button></div>`
-          : payment.phase === "approved"
-            ? `<p class="muted" style="margin-top:12px">Pagamento confirmado. Os créditos já estão na banca.</p>`
+    const body = error
+      ? `<p class="muted" id="pix-error"></p><div class="actions"><button class="btn-gold" type="button" id="retry">Tentar de novo</button></div>`
+      : payment === "loading" ? '<div class="spinner"></div>'
             : `<p class="muted" style="margin-top:12px">Pague o QR ou copie o código. Os créditos entram sozinhos quando o PIX compensar. Vale por 15 minutos.</p>
-               <img class="qr" alt="QR Code do PIX" src="${qrSrc(payment.qrCodeBase64)}">
-               <div class="pix-code" id="pix-code">${payment.qrCodePix}</div>
+               <img class="qr" alt="QR Code do PIX" id="pix-qr">
+               <div class="pix-code" id="pix-code"></div>
                <div class="actions"><button class="btn-gold" type="button" id="copy">Copiar PIX</button></div>
-               <p class="muted" style="margin-top:10px">Aguardando pagamento…</p>`;
+               <p class="muted" id="pix-status" style="margin-top:10px">Aguardando pagamento…</p>
+               <button type="button" class="btn-text" id="check-pix">Já paguei · Verificar agora</button>`;
     overlay.innerHTML = `<div class="modal" role="dialog" aria-modal="true" aria-labelledby="pix-title">
       <div class="modal-head"><div><h2 id="pix-title">Recarga PIX</h2><p class="price">R$ ${PRICE} · ${PRICE} créditos</p></div>
       <button class="icon-btn" type="button" id="close" aria-label="Fechar">×</button></div>
       ${body}
     </div>`;
+    if (error) $("pix-error").textContent = error;
+    if ($("pix-qr")) {
+      $("pix-qr").src = qrSrc(String(payment.qrCodeBase64));
+      $("pix-code").textContent = payment.qrCodePix || "";
+      $("check-pix").onclick = wakePix;
+    }
     $("close").onclick = closeOverlay;
     overlay.onclick = (event) => {
       if (event.target === overlay) closeOverlay();
@@ -436,41 +542,38 @@
       };
     }
     const retry = $("retry");
-    if (retry) retry.onclick = () => startPay(true);
+    if (retry) retry.onclick = () => startPay();
   }
 
-  async function startPay(force) {
-    if (!ready || !active(wallet) || locked()) return;
-    const owner = wallet.uid;
+  async function startPay() {
+    const w = wallet;
+    if (!ready || !active(w) || locked()) return;
+    const view = panel = {w};
     openPay("loading");
-    if (!force) {
-      try {
-        const saved = JSON.parse(localStorage.getItem("pixPayment") || "null");
-        if (saved && saved.owner === owner && saved.paymentId && Date.now() - saved.timestamp < TTL) {
-          if (owner !== wallet?.uid) return;
-          openPay(saved);
-          watch(saved);
-          return;
-        }
-      } catch {
-        localStorage.removeItem("pixPayment");
-      }
-    } else localStorage.removeItem("pixPayment");
     try {
-      const data = await pix("action=createPayment");
-      if (!data.success || !data.paymentId || !data.qrCodeBase64) throw new Error(data.message || "Não foi possível gerar o PIX.");
-      const saved = {
-        owner, paymentId: String(data.paymentId),
-        qrCodeBase64: data.qrCodeBase64,
-        qrCodePix: data.qrCodePix || data.pixKey || "",
-        timestamp: Date.now(),
-      };
-      localStorage.setItem("pixPayment", JSON.stringify(saved));
-      if (owner !== wallet?.uid) return;
-      openPay(saved);
-      watch(saved);
-    } catch (error) {
-      openPay(null, error.message || "Falha ao gerar o PIX.");
+      let saved = monitor?.w === w ? monitor.p : readPix(w);
+      if (!saved) {
+        if (!w.creating) w.creating = pix("action=createPayment").then(data => {
+          if (!data.success || !data.paymentId || !data.qrCodeBase64)
+            throw Error("Não foi possível gerar o Pix.");
+          const p = {owner:w.uid, paymentId:String(data.paymentId),
+            qrCodeBase64:data.qrCodeBase64, qrCodePix:data.qrCodePix || data.pixKey || "",
+            timestamp:Date.now()};
+          if (active(w)) {
+            try { localStorage.setItem("pixPayment", JSON.stringify(p)); } catch {}
+          }
+          return p;
+        }).finally(() => { w.creating = null; });
+        saved = await w.creating;
+      }
+      if (!active(w)) return;
+      if (panel === view) {
+        view.id = saved.paymentId;
+        openPay(saved);
+      }
+      watch(saved, w);
+    } catch {
+      if (active(w) && panel === view) openPay(null, "Falha ao gerar o Pix. Tente novamente.");
     }
   }
 
@@ -746,7 +849,7 @@
   });
 
   $("play").onclick = () => play();
-  $("recarga").onclick = () => startPay(false);
+  $("recarga").onclick = () => startPay();
   $("sacar").textContent = "Solicitar saque via Pix";
 
   const regra = document.querySelector(".rules li:last-child span");
