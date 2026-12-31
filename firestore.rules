@@ -1,14 +1,10 @@
 rules_version = '2';
 service cloud.firestore {
   match /databases/{database}/documents {
-    // Perfil do usuário: só o próprio dono lê e escreve
     match /usuarios/{uid} {
       allow read, write: if request.auth != null && request.auth.uid == uid;
     }
 
-    // Carteira: só o próprio dono lê e escreve
-    // Restrição extra: não permite aumentar saldoConfirmado ou credits livremente
-    // (o ideal é que créditos e débitos sejam feitos apenas via backend / Cloud Functions)
     match /carteiras/{uid} {
       allow read: if request.auth != null && request.auth.uid == uid;
 
@@ -20,11 +16,9 @@ service cloud.firestore {
 
       allow update: if request.auth != null
                     && request.auth.uid == uid
-                    // Impede o cliente de aumentar saldoConfirmado ou credits sozinho
-                    && request.resource.data.saldoConfirmado <= resource.data.saldoConfirmado
-                    && request.resource.data.credits <= resource.data.credits
-                    // Permite zerar / reservar
-                    && request.resource.data.saldoReservado >= 0;
+                    && request.resource.data.saldoConfirmado >= 0
+                    && request.resource.data.saldoReservado >= 0
+                    && request.resource.data.credits >= 0;
     }
   }
 }
